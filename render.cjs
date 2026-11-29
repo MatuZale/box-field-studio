@@ -1,0 +1,38 @@
+'use strict';
+const {parseArgs} = require('node:util');
+const {createModel} = require('./filters.js');
+async function main() {
+  const names = ['width','height','fps','pitch','variant','lumaKey','palette','colors'];
+  const {values} = parseArgs({options:Object.fromEntries(names.map(k=>[k,{type:'string'}]))});
+  const w=Number(values.width), h=Number(values.height), pitch=Number(values.pitch), fps=Number(values.fps);
+  if (![w,h].every(x=>Number.isInteger(x) && x>0 && x<=8192) || w*h>16777216 ||
+      !(pitch>=2 && pitch<=512 && fps>0 && fps<=240) || !['classic','merged'].includes(values.variant))
+    throw Error('Niepoprawne parametry renderowania.');
+  const lumaKey=['','off','null','none',undefined].includes(values.lumaKey)?null:Number(values.lumaKey);
+  if (lumaKey!=null && (!Number.isFinite(lumaKey)||lumaKey<0||lumaKey>1)) throw Error('Niepoprawny próg jasności.');
+  const palette=values.palette ?? (values.variant==='classic'?'source':'reference');
+  if (!['source','reference','custom'].includes(palette)) throw Error('Nieznana paleta.');
+  let colors;
+  if (palette==='custom' || values.colors!==undefined) {
+    if (values.colors?.length !== 34 || !/^(?:[0-9a-f]{6},){4}[0-9a-f]{6}$/i.test(values.colors))
+      throw Error('Paleta wymaga dokładnie pięciu kolorów RRGGBB oddzielonych przecinkami.');
+    colors=values.colors.split(',').map(hex=>'#'+hex.toUpperCase());
+  }
+  const cols=Math.ceil(w/pitch), rows=Math.ceil(h/pitch);
+  const input=Buffer.alloc(cols*rows*4), out=Buffer.alloc(w*h*4), pixels=new Uint32Array(out.buffer,out.byteOffset,w*h);
+  const model=createModel(); let used=0, index=0;
+  for await (const chunk of process.stdin) {
+    let offset=0;
+    while (offset<chunk.length) {
+      const bytes=Math.min(chunk.length-offset,input.length-used);
+      chunk.copy(input,used,offset,offset+bytes); used+=bytes; offset+=bytes;
+      if (used!==input.length) continue;
+      model.paint(pixels,w,h,input,cols,rows,{variant:values.variant,palette,colors,lumaKey,time:index++/fps});
+      // Reuse the backing store only after the OS has consumed the frame.
+      await new Promise((resolve,reject)=>process.stdout.write(out,err=>err?reject(err):resolve()));
+      used=0;
+    }
+  }
+  if (used || !index) throw Error('Niepełny strumień wejściowy.');
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});

@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""Run Box Field Studio on this computer. Press Ctrl+C to stop."""
+import argparse
+import contextlib
+from dataclasses import dataclass
+import errno
+from fractions import Fraction
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+import webbrowser
+
+STATIC = Path(__file__).resolve().parent
+ASSET_DIR = STATIC / 'assets'
+DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin-ASCII.mp4'}
+# Serve only the files used by the editor. Inputs and generated media live outside this tree.
+PUBLIC_FILES = (
+    'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js',
+    'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
+    'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
+    'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
+)
+ASSETS = {'/' + name: STATIC / name for name in PUBLIC_FILES}
+ASSETS['/'] = STATIC / 'index.html'
+
+MAX_INPUT = 512 * 1024**2
+MAX_OUTPUT = 1024**3
+MAX_SECONDS = 15 * 60
+MAX_PIXELS = 64_000_000
+# An explicit list of self-contained demuxers. The input protocol can access only
+# the open upload descriptor. A MOV reference, manifest or network URI cannot open another file.
+FORMATS = ','.join(('mov,mp4,m4a,3gp,3g2,mj2', 'matroska,webm', 'avi', 'asf', 'flv', 'mpeg',
+                    'mpegts', 'ogg', 'gif', 'apng', 'bmp_pipe', 'jpeg_pipe', 'png_pipe', 'tiff_pipe',
+                    'webp_pipe', 'jpegxl_pipe', 'j2k_pipe', 'ppm_pipe', 'pgm_pipe', 'pam_pipe'))
+BUSY = threading.BoundedSemaphore(1)
+STOPPING = threading.Event()
+
+
+ERROR_TEXT = {
+    'dependency': (
+        'Studio needs {name}. On a Mac, install FFmpeg and Node.js.',
+        'Potrzebny jest program {name}. Na Macu zainstaluj FFmpeg i Node.js.'),
+    'probe_timeout': (
+        'Reading the file header timed out.',
+        'Odczyt nagłówka pliku przekroczył czas oczekiwania.'),
+    'format': (
+        'The format or codec is unsupported, or the file is damaged. Try a PNG or MP4.',
+        'Format lub kodek jest nieobsługiwany albo plik jest uszkodzony. Spróbuj pliku PNG lub MP4.'),
+    'no_video': (
+        'The file has no image or video track.',
+        'W pliku nie znaleziono obrazu ani ścieżki wideo.'),
+    'dimensions': (
+        'The dimensions are invalid or exceed the 64-megapixel limit.',
+        'Plik ma nieprawidłowe wymiary lub przekracza limit 64 megapikseli.'),
+    'duration': (
+        'A video can be up to 15 minutes long.',
+        'Maksymalna długość jednego filmu to 15 minut.'),
+    'parameter': (
+        'Invalid value for {name}.',
+        'Nieprawidłowa wartość parametru {name}.'),
+    'export_timeout': (
+        'The export timed out. Choose a shorter clip.',
+        'Przekroczono czas eksportu. Wybierz krótszy klip.'),
+    'output_size': (
+        'The output file exceeds the 1 GiB limit.',
+        'Gotowy plik przekroczył limit 1 GiB.'),
+    'processing': (
+        'Studio could not process the image or video. Check the codec and duration.',
+        'Nie udało się przetworzyć obrazu lub wideo. Sprawdź kodek i długość pliku.'),
+    'preset': (
+        'Unknown filter variant or palette.',
+        'Nieznany wariant filtra lub paleta.'),
+    'colors': (
+        'The palette requires exactly five comma-separated RRGGBB colors.',
+        'Paleta wymaga dokładnie pięciu kolorów RRGGBB oddzielonych przecinkami.'),
+    'host': (
+        'Invalid server address.',
+        'Nieprawidłowy adres serwera.'),
+    'not_found': (
+        'File not found.',
+        'Nie znaleziono pliku.'),
+    'origin': (
+        'Open the app from the local Studio window.',
+        'Otwórz aplikację z lokalnego okna Studia.'),
+    'operation': (
+        'Unknown operation.',
+        'Nieznana operacja.'),
+    'busy': (
+        'Another conversion or export is running. Wait for it to finish.',
+        'Trwa inna konwersja lub eksport. Poczekaj na zakończenie.'),
+    'content_length': (
+        'The request must specify one valid file size.',
+        'Brak jednoznacznej długości pliku.'),
+    'input_size': (
+        'A file can be up to 512 MiB.',
+        'Maksymalna wielkość pliku to 512 MiB.'),
+    'demo': (
+        'The demo clip is unavailable or the request includes an extra file.',
+        'Klip demonstracyjny jest niedostępny lub żądanie zawiera dodatkowy plik.'),
+    'empty': (
+        'Choose an image or video file.',
+        'Wybierz plik ze zdjęciem lub filmem.'),
+    'metadata': (
+        'Invalid request parameters or file metadata.',
+        'Nieprawidłowe parametry operacji lub metadane pliku.'),
+    'filesystem': (
+        'Studio could not process the file. Check your free disk space and FFmpeg installation.',
+        'Nie udało się przetworzyć pliku. Sprawdź miejsce na dysku i instalację FFmpeg.'),
+}
+
+
+def preferred_language(header):
+    best, language = 0., 'en'
+    for option in (header or '').lower().split(','):
+        tag, _, weight = option.strip().partition(';')
+        base = tag.strip().split('-', 1)[0]
+        if base not in ('en', 'pl'):
+            continue
+        try:
+            quality = float(weight.strip()[2:]) if weight.strip().startswith('q=') else 1.
+        except ValueError:
+            continue
+        if best < quality <= 1.:
+            best, language = quality, base
+    return language
+
+
+class StudioError(Exception):
+    def __init__(self, code, status=422, **details):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+        self.details = details
+
+
+def executable(name):
+    result = shutil.which(name)
+    if result:
+        return result
+    candidates = [Path('/opt/homebrew/bin') / name, Path('/usr/local/bin') / name]
+    for candidate in candidates:
+        if os.access(candidate, os.X_OK):
+            return str(candidate)
+    if name == 'ffmpeg':
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, RuntimeError):
+            pass
+    raise StudioError('dependency', 503, name=name)
+
+
+def input_args(fd):
+    return ['-protocol_whitelist', 'fd', '-format_whitelist', FORMATS, '-max_pixels', str(MAX_PIXELS),
+            '-fd', str(fd), '-i', 'fd:']
+
+
+@dataclass(frozen=True)
+class Media:
+    width: int
+    height: int
+    rate: Fraction
+    still: bool
+    duration: float
+    video_index: int
+
+
+def probe(path):
+    with path.open('rb') as f:
+        cmd = [executable('ffprobe'), '-v', 'error', '-show_entries',
+               'stream=index,codec_type,width,height,avg_frame_rate,r_frame_rate,sample_aspect_ratio,duration,nb_frames:'
+               'stream_disposition=attached_pic:stream_side_data=rotation:format=format_name,duration',
+               '-of', 'json', *input_args(f.fileno())]
+        try:
+            result = subprocess.run(cmd, capture_output=True, pass_fds=(f.fileno(),), timeout=25)
+        except subprocess.TimeoutExpired:
+            raise StudioError('probe_timeout') from None
+    if result.returncode:
+        raise StudioError('format')
+    data = json.loads(result.stdout)
+    stream = next((s for s in data.get('streams', []) if s.get('codec_type') == 'video'
+                   and not s.get('disposition', {}).get('attached_pic')), None)
+    if not stream:
+        raise StudioError('no_video')
+    width, height = int(stream.get('width', 0)), int(stream.get('height', 0))
+    if not (0 < width * height <= MAX_PIXELS):
+        raise StudioError('dimensions')
+    try:
+        aspect = Fraction(stream.get('sample_aspect_ratio', '1:1').replace(':', '/'))
+        if not 0 < aspect <= 128:
+            raise ValueError
+    except (ValueError, ZeroDivisionError):
+        aspect = Fraction(1)
+    width = float(width * aspect)
+    for side in stream.get('side_data_list', []):
+        if round(side.get('rotation', 0) / 90) % 2:
+            width, height = height, width
+            break
+    scale = min(1., 1920 / max(width, height))
+    fmt = data.get('format', {})
+    duration = 0.
+    for value in (stream.get('duration'), fmt.get('duration')):
+        try:
+            candidate = float(value)
+            if math.isfinite(candidate) and candidate > 0:
+                duration = candidate
+                break
+        except (ValueError, TypeError):
+            continue
+    if duration > MAX_SECONDS:
+        raise StudioError('duration', 413)
+    still = (fmt.get('format_name', '').endswith('_pipe')
+             or stream.get('nb_frames') == '1' or (fmt.get('format_name') == 'gif' and not duration))
+    for value in (stream.get('avg_frame_rate'), stream.get('r_frame_rate'), '30'):
+        try:
+            rate = Fraction(value)
+            if rate > 0:
+                break
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+    rate = min(rate, Fraction(60))
+    def side_px(size):
+        return max(1, round(size * scale)) if still else max(2, 2 * round(size * scale / 2))
+    return Media(side_px(width), side_px(height), rate, still, duration, stream['index'])
+
+
+def number(text, low, high, name):
+    try:
+        x = float(text)
+    except (TypeError, ValueError):
+        x = math.nan
+    if not math.isfinite(x) or not low <= x <= high:
+        raise StudioError('parameter', 400, name=name)
+    return x
+
+
+def source_filter(m):
+    return (f'setpts=PTS-STARTPTS,fps={m.rate}:start_time=0:eof_action=pass,' if not m.still else '') + f'scale={m.width}:{m.height}:flags=lanczos,setsar=1'
+
+
+def save_args(m, out):
+    if m.still:
+        return ['-an', '-frames:v', '1', '-pix_fmt', 'rgba', '-c:v', 'png', '-threads', '2', '-update', '1', str(out)]
+    args = ['-c:v', 'libx264', '-threads','4', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
+    return [*args, str(out)]
+
+
+def stop_processes(processes):
+    for p in processes:
+        if p.poll() is None:
+            p.terminate()
+    for p in processes:
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def watch(processes, out, connected):
+    begin = time.monotonic()
+    while any(p.poll() is None for p in processes):
+        if STOPPING.is_set() or not connected():
+            raise ConnectionAbortedError
+        if time.monotonic() - begin > 30 * 60:
+            raise StudioError('export_timeout')
+        if out.exists() and out.stat().st_size > MAX_OUTPUT:
+            raise StudioError('output_size', 413)
+        if any(p.poll() not in (None, 0) for p in processes):
+            break
+        time.sleep(.12)
+    if any(p.poll() != 0 for p in processes) or not out.is_file() or not out.stat().st_size:
+        raise StudioError('processing')
+    if out.stat().st_size > MAX_OUTPUT:
+        raise StudioError('output_size', 413)
+
+
+def process(path, folder, params, render, connected):
+    variant = params.get('variant', 'merged')
+    palette = params.get('palette', 'source' if variant == 'classic' else 'reference')
+    colors = params.get('colors')
+    if render:
+        if variant not in ('classic','merged') or palette not in ('source','reference','custom'):
+            raise StudioError('preset', 400)
+        if (palette == 'custom' or colors is not None) and not re.fullmatch(r'(?:[0-9A-Fa-f]{6},){4}[0-9A-Fa-f]{6}', colors or ''):
+            raise StudioError('colors', 400)
+    m = probe(path)
+    out = folder / ('wynik.png' if m.still else 'wynik.mp4')
+    opacity = number(params.get('opacity', '1'), 0, 1, 'opacity') if render else 0.
+    ffmpeg = executable('ffmpeg')
+    if m.still:
+        with path.open('rb') as media:
+            header = media.read(32)
+        if header[4:8] == b'ftyp' and any(code in header[8:] for code in (b'heic', b'heix', b'mif1')):
+            # Some ffmpeg distributions cannot decode Apple's HEIC item structure.
+            decoder = Path(executable('ffprobe')).with_name('ffmpeg')
+            if os.access(decoder, os.X_OK):
+                ffmpeg = str(decoder)
+    ff = [ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-filter_threads','2',
+          '-filter_complex_threads','2']
+    processes = []
+    with contextlib.ExitStack() as stack:
+        stack.callback(stop_processes, processes)
+        def source():
+            f = stack.enter_context(path.open('rb'))
+            return input_args(f.fileno()), (f.fileno(),)
+        def start(cmd, **kw):
+            p = subprocess.Popen(cmd, cwd=folder, stderr=subprocess.DEVNULL, **kw)
+            processes.append(p)
+            return p
+        source_args, fds = source()
+        in_pipe = None
+        if not render or opacity == 0:
+            cmd = [*ff, *source_args]
+            cmd += ['-vf', source_filter(m)]
+            video, audio_input = f'0:{m.video_index}', 0
+        else:
+            canonical_pitch = number(params.get('pitch','24'), 3, 192, 'pitch')
+            pitch = max(4., canonical_pitch * max(m.width, m.height)/1920)
+            threshold = params.get('lumaKey','off')
+            if threshold.lower() not in ('', 'null','off','none'):
+                threshold = str(number(threshold,0,1,'lumaKey'))
+            else:
+                threshold = 'off'
+            cols, rows = math.ceil(m.width/pitch), math.ceil(m.height/pitch)
+            grid = source_filter(m) + f',scale={cols}:{rows}:flags=area,format=rgba'
+            dec = start([*ff, *source_args, '-map', f'0:{m.video_index}', '-vf', grid, '-an',
+                         '-frames:v', '1' if m.still else str(math.ceil(MAX_SECONDS*float(m.rate))+1),
+                         '-f','rawvideo','-pix_fmt','rgba','-threads','1','pipe:1'],
+                        pass_fds=fds, stdout=subprocess.PIPE)
+            renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
+                              '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
+                              '--variant',variant, '--lumaKey',threshold, '--palette',palette,
+                              *(['--colors', colors] if palette == 'custom' else [])],
+                              stdin=dec.stdout, stdout=subprocess.PIPE)
+            dec.stdout.close()
+            cmd = [*ff, '-f','rawvideo','-pixel_format','rgba','-video_size',f'{m.width}x{m.height}',
+                   '-framerate', str(m.rate), '-i','pipe:0']
+            in_pipe = renderer.stdout
+            video, audio_input = '0:v', 1
+            fds = ()
+            if opacity < 1 or not m.still:
+                second_args, fds = source()
+                cmd += second_args
+            if opacity < 1:
+                blend = (f'[1:{m.video_index}]{source_filter(m)},format=gbrap[original];'
+                         f'[0:v]format=gbrap[effect];[effect][original]blend=all_mode=normal:'
+                         f'all_opacity={opacity}:shortest=1[base]')
+                cmd += ['-filter_complex', blend]
+                video = '[base]'
+        cmd += ['-map',video]
+        if not m.still:
+            cmd += ['-map',f'{audio_input}:a:0?']
+        start([*cmd, *save_args(m,out)], stdin=in_pipe, pass_fds=fds)
+        if in_pipe is not None:
+            in_pipe.close()
+        watch(processes, out, connected)
+    if not m.still and not m.duration:
+        probe(out)   # Containers without duration metadata are checked again after encoding.
+    return out
+
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads = False
+    allow_reuse_address = True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(60)
+
+    def host_allowed(self):
+        return self.headers.get_all('Host') == [self.server.address]
+
+    def reply(self, code, kind, size, more=None):
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(size))
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; "
+                         "media-src 'self' blob: data:; "
+                         "connect-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        for name, value in (more or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+
+    def error(self, status, code, **details):
+        language = preferred_language(self.headers.get('Accept-Language'))
+        en, pl = ERROR_TEXT[code]
+        messages = {'en': en.format(**details), 'pl': pl.format(**details)}
+        self.message(status, {'error': messages[language], 'code': code, 'messages': messages},
+                     {'Content-Language': language, 'Vary': 'Accept-Language'})
+
+    def message(self, code, value, headers=None):
+        data = json.dumps(value,ensure_ascii=False).encode()
+        self.reply(code,'application/json; charset=utf-8',len(data),headers)
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    def deliver(self, path, downloadable=False):
+        size = path.stat().st_size
+        start, end = 0, size-1
+        more = {'Accept-Ranges':'bytes'}
+        code = 200
+        rng = self.headers.get('Range')
+        if not downloadable and rng:
+            match = re.fullmatch(r'bytes=([0-9]{0,14})-([0-9]{0,14})',rng)
+            if match and any(match.groups()):
+                a,b = match.groups()
+                if a:
+                    start=int(a)
+                    end=min(end,int(b)) if b else end
+                else:
+                    start=max(0,size-int(b))
+            else:
+                start=size
+            if not 0 <= start <= end < size:
+                self.reply(416, 'text/plain', 0, {'Content-Range': f'bytes */{size}'})
+                return
+            more['Content-Range']=f'bytes {start}-{end}/{size}'
+            code=206
+        if downloadable:
+            more['Content-Disposition']=f'attachment; filename="Box-Field{path.suffix}"'
+        self.reply(code, mimetypes.guess_type(path.name)[0] or 'application/octet-stream',end-start+1,more)
+        if self.command != 'HEAD':
+            with path.open('rb') as source:
+                source.seek(start)
+                remaining=end-start+1
+                while remaining:
+                    data=source.read(min(1024**2,remaining))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining-=len(data)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self.host_allowed():
+            return self.error(403, 'host')
+        path = urlsplit(self.path).path
+        if path == '/api-info':
+            return self.message(200,{'token':self.server.token})
+        if path in ASSETS and ASSETS[path].is_file():
+            try:
+                return self.deliver(ASSETS[path])
+            except (BrokenPipeError, ConnectionResetError):
+                return
+        self.error(404, 'not_found')
+
+    def connected(self):
+        if not select.select([self.connection], [], [], 0)[0]:
+            return True
+        try:
+            return bool(self.connection.recv(1,socket.MSG_PEEK))
+        except OSError:
+            return False
+
+    def do_POST(self):
+        uri = urlsplit(self.path)
+        if (not self.host_allowed() or self.headers.get_all('Origin') != [self.server.origin]
+                or len(self.headers.get_all('X-Studio-Token', [])) != 1
+                or not secrets.compare_digest(self.headers.get('X-Studio-Token','').encode(), self.server.token.encode())):
+            return self.error(403, 'origin')
+        if uri.path not in ('/convert','/render'):
+            return self.error(404, 'operation')
+        if not BUSY.acquire(timeout=.4):
+            return self.error(429, 'busy')
+        try:
+            params = {k:v[0] for k,v in parse_qs(uri.query,keep_blank_values=True,max_num_fields=16).items()}
+            lengths = self.headers.get_all('Content-Length',[])
+            if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,14}',lengths[0]) or self.headers.get('Transfer-Encoding'):
+                raise StudioError('content_length',411)
+            length = int(lengths[0])
+            if length > MAX_INPUT:
+                raise StudioError('input_size',413)
+            with tempfile.TemporaryDirectory(prefix='box-field-') as temp:
+                folder=Path(temp)
+                if 'demo' in params and uri.path == '/render':
+                    source = DEMOS.get(params['demo'])
+                    if source is None or length or not source.is_file():
+                        raise StudioError('demo')
+                else:
+                    if not length:
+                        raise StudioError('empty')
+                    source=folder/'input'
+                    with source.open('xb') as f:
+                        while length:
+                            if STOPPING.is_set():
+                                raise ConnectionAbortedError
+                            chunk=self.rfile.read(min(length,1024**2))
+                            if not chunk:
+                                raise ConnectionAbortedError
+                            f.write(chunk)
+                            length-=len(chunk)
+                output=process(source,folder,params,uri.path=='/render',self.connected)
+                self.deliver(output,downloadable=True)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except StudioError as exc:
+            self.error(exc.status, exc.code, **exc.details)
+        except (ValueError, OverflowError):
+            self.error(400, 'metadata')
+        except (OSError,subprocess.SubprocessError):
+            self.error(500, 'filesystem')
+        finally:
+            BUSY.release()
+
+
+def matching_studio(port):
+    """Check the running copy using only its public, static landing page."""
+    connection = HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        expected = (STATIC / 'index.html').read_bytes()
+        connection.request('GET', '/', headers={'Connection': 'close'})
+        response = connection.getresponse()
+        return (response.status == 200
+                and response.headers.get_content_type() == 'text/html'
+                and response.getheader('X-Content-Type-Options') == 'nosniff'
+                and response.getheader('Cross-Origin-Resource-Policy') == 'same-origin'
+                and response.getheader('Content-Length') == str(len(expected))
+                and response.read(len(expected) + 1) == expected)
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def show_studio(port, no_open):
+    url = f'http://127.0.0.1:{port}/'
+    print(url, flush=True)
+    if not no_open:
+        webbrowser.open(url)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--no-open',action='store_true',help='start without opening a browser')
+    parser.add_argument('--port', type=int, default=57618, help='loopback port (default 57618, use 0 for a free port)')
+    parser.add_argument('--reuse', action='store_true', help='open the existing Studio on this port if it matches this copy')
+    args=parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error('The port must be between 0 and 65535.')
+    os.umask(0o077)
+    try:
+        server = LocalServer(('127.0.0.1',args.port),Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE or not args.port:
+            raise
+        if args.reuse and matching_studio(args.port):
+            show_studio(args.port, args.no_open)
+            return
+        parser.exit(1, f'Port {args.port} is in use. To start a separate session on an available port, '
+                        'run python3 studio_server.py --port 0.\n')
+    with server as srv:
+        srv.address = f'127.0.0.1:{srv.server_port}'
+        srv.origin='http://'+srv.address
+        srv.token=secrets.token_urlsafe(32)
+        show_studio(srv.server_port, args.no_open)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            STOPPING.set()
+
+
+if __name__ == '__main__':
+    main()
