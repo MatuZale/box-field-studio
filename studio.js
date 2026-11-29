@@ -705,7 +705,7 @@
     const tape = prefs.palette === "auto" ? paletteFor(variant).palette : prefs.palette;
     host.prepend(byId("exportIndicator"));
     host.hidden = false;
-    exportOrb?.start(tapeEditor.accentFor(tape));
+    exportOrb?.start(tapeEditor.swatchColors(tape));
   }
   function hideExportActivity(host) {
     host.hidden = true;

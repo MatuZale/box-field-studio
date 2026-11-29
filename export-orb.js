@@ -7,6 +7,7 @@
   const CENTER = SIZE / 2;
   const RADIUS = 37;
   const LOOP_SECONDS = 5.1;
+  const SECONDS_PER_SWATCH = 1.7;
   const TAU = Math.PI * 2;
   const FRAME_RATE = 30;
 
@@ -95,16 +96,39 @@
     return limit + (particle.split - limit) * (1 - phase) ** (inward ? 2.35 : 2.45);
   }
 
+  // Add the weighted layers on a clear surface so even the translucent rim
+  // keeps its opacity halfway between two colours.
+  function blend(context, from, to, weight) {
+    context.clearRect(0, 0, from.width, from.height);
+    context.globalCompositeOperation = 'lighter';
+    context.globalAlpha = 1 - weight;
+    context.drawImage(from, 0, 0);
+    if (weight > 0) {
+      context.globalAlpha = weight;
+      context.drawImage(to, 0, 0);
+    }
+    context.globalAlpha = 1;
+  }
+
   function create(canvas) {
-    let context, artwork, particles, motionPreference;
-    let color, active = false, requestId = 0, startTime = 0, lastFrame = -1;
+    let context, sparkBlend, particles, motionPreference;
+    let artwork = [];
+    let active = false, requestId = 0, startTime = 0, lastFrame = -1;
 
     function draw(seconds) {
       const cycle = (seconds / LOOP_SECONDS) % 1;
+      const position = (seconds / SECONDS_PER_SWATCH) % artwork.length;
+      const index = Math.floor(position);
+      const from = artwork[index], to = artwork[(index + 1) % artwork.length];
+      const fraction = position - index;
+      const weight = from === to ? 0 : fraction * fraction * (3 - 2 * fraction);
       context.setTransform(1, 0, 0, 1, 0, 0);
-      context.clearRect(0, 0, SIZE, SIZE);
-      context.drawImage(artwork.halo, 0, 0);
-      context.globalCompositeOperation = 'lighter';
+      blend(context, from.halo, to.halo, weight);
+      let spark = from.spark;
+      if (weight > 0) {
+        blend(sparkBlend, from.spark, to.spark, weight);
+        spark = sparkBlend.canvas;
+      }
       for (const particle of particles) {
         const phase = (particle.phase + particle.cycles * cycle) % 1;
         const radius = distance(particle, phase);
@@ -117,7 +141,7 @@
         const dy = Math.sin(angle);
         context.setTransform(dx, dy, -dy, dx, CENTER + dx * RADIUS * radius, CENTER + dy * RADIUS * radius);
         context.globalAlpha = Math.min(1, particle.brightness * fade * fade * (3 - 2 * fade));
-        context.drawImage(artwork.spark, -length, -width, 2 * length, 2 * width);
+        context.drawImage(spark, -length, -width, 2 * length, 2 * width);
       }
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.globalAlpha = 1;
@@ -125,7 +149,7 @@
     }
 
     function tick(now) {
-      const elapsed = (now - startTime) / 1000;
+      const elapsed = Math.max(0, (now - startTime) / 1000);
       const frame = Math.floor(elapsed * FRAME_RATE);
       if (frame !== lastFrame) {
         draw(elapsed);
@@ -139,32 +163,36 @@
       requestId = 0;
       if (!active || document.hidden) return;
       const now = performance.now();
-      draw((now - startTime) / 1000);
+      draw(motionPreference.matches ? 0 : (now - startTime) / 1000);
       if (!motionPreference.matches) requestId = requestAnimationFrame(tick);
     }
 
-    function setColor(value) {
-      const next = normaliseColor(value);
-      if (color === next) return;
-      color = next;
-      if (active) {
-        artwork = makeSurfaces(color);
-        refresh();
-      }
+    function setPalette(value) {
+      const stops = Array.isArray(value) && value.length ? value : [value];
+      const colors = stops.map(normaliseColor);
+      if (colors.length === artwork.length && colors.every((color, i) => color === artwork[i].color)) return;
+      const cache = new Map(artwork.map(layer => [layer.color, layer]));
+      artwork = colors.map(color => {
+        if (!cache.has(color)) cache.set(color, makeSurfaces(color));
+        return cache.get(color);
+      });
+      if (active) refresh();
     }
 
-    function start(value = color) {
-      if (active) { setColor(value); return; }
+    function start(value) {
+      if (active) {
+        if (value !== undefined) setPalette(value);
+        return;
+      }
       context = context || canvas.getContext('2d');
       if (!context) return;
       if (!particles) {
         canvas.width = canvas.height = SIZE;
+        sparkBlend = surface(24).getContext('2d');
         particles = makeParticles();
         motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
       }
-      const next = normaliseColor(value);
-      if (!artwork || artwork.color !== next) artwork = makeSurfaces(next);
-      color = next;
+      if (value !== undefined || !artwork.length) setPalette(value);
       active = true;
       lastFrame = -1;
       startTime = performance.now();
@@ -182,7 +210,7 @@
       document.removeEventListener('visibilitychange', refresh);
     }
 
-    return { start, setColor, stop };
+    return { start, setColor: setPalette, stop };
   }
 
   window.BoxFieldExportOrb = { create };

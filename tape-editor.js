@@ -412,5 +412,5 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
   }
 
   return {update, animate, setPlaying, startDraft: () => changeEditedColors([...editedColors()]),
-    stripeFor: id => ribbon(swatchColors(id)), accentFor: id => swatchColors(id)[0]};
+    stripeFor: id => ribbon(swatchColors(id)), swatchColors};
 };
