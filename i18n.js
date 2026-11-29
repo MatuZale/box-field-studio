@@ -57,6 +57,9 @@
     return values ? text.replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match) : text;
   }
 
+  const channel = document.querySelector(".channel");
+  const languageKeys = [...channel.querySelectorAll("[data-lang-choice]")];
+
   function applyLanguage() {
     document.documentElement.lang = language;
     for (const node of document.querySelectorAll("[data-i18n]")) {
@@ -68,12 +71,12 @@
         node.setAttribute(attr, t(node.getAttribute(marker)));
       }
     }
-    for (const button of document.querySelectorAll("[data-lang-choice]")) {
+    for (const button of languageKeys) {
       button.setAttribute("aria-pressed", String(button.dataset.langChoice === language));
     }
   }
 
-  for (const button of document.querySelectorAll("[data-lang-choice]")) {
+  for (const button of languageKeys) {
     button.addEventListener("click", () => {
       const next = button.dataset.langChoice;
       if (next === language || !["en", "pl"].includes(next)) return;
@@ -83,6 +86,14 @@
       document.dispatchEvent(new Event("studio:language"));
     });
   }
+  channel.addEventListener("keydown", event => {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key !== "1" && event.key !== "2") return;
+    event.preventDefault();
+    const button = languageKeys[Number(event.key) - 1];
+    button.focus();
+    button.click();
+  });
   window.StudioI18n = { get language() { return language; }, t };
   applyLanguage();
 })();

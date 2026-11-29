@@ -6,6 +6,8 @@ window.StudioLabels = {
   "mast.languages": ["Interface language", "Język interfejsu"],
   "mast.english": ["English", "Angielski"],
   "mast.polish": ["Polish", "Polski"],
+  "mast.channelEn": ["English (key 1 in the language switch)", "Angielski (klawisz 1 w przełączniku języka)"],
+  "mast.channelPl": ["Polish (key 2 in the language switch)", "Polski (klawisz 2 w przełączniku języka)"],
   "mast.darkMode": ["Dark workshop theme", "Ciemny wygląd pracowni"],
   "intro": ["Apply a grid to a photo or video and compare both filters on the same frame.", "Nałóż siatkę na zdjęcie lub film i porównaj oba warianty na tym samym kadrze."],
   "file.open": ["Open file", "Otwórz plik"],

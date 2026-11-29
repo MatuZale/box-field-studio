@@ -582,6 +582,12 @@
   });
 
   byId("themeToggle").addEventListener("click",()=>{
+    const cassette = byId("themeToggle").querySelector(".cassette");
+    if (cassette.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      cassette.getAnimations().forEach(animation => animation.cancel());
+      cassette.animate([{transform:"rotateY(0)"}, {transform:"rotateY(90deg)"}, {transform:"rotateY(0)"}],
+        {duration: 520, easing: "ease-in-out"});
+    }
     prefs.theme=prefs.theme==="tape"?"paper":"tape";
     persist();
     applyTheme();

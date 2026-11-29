@@ -12,7 +12,7 @@ Turn a photo or video into a grid of numbered shapes. Compare fixed and merging 
 4. Select a swatch to edit it with the colour picker or type a hex value, such as `#F4B72E`. Add or remove colours to build a tape with **1 to 12 swatches**, or reverse their order.
 5. Choose **Compare** and use the split slider to compare the two filters or the source against the selected filter. **Save PNG** saves the current view, including the divider position in a comparison. For video, pause on the frame you want.
 
-On the public site, your browser reads the selected file on your device. Imported photos and videos are never uploaded. Use **EN** or **PL** to switch languages.
+On the public site, your browser reads the selected file on your device. Imported photos and videos are never uploaded. Use the **EN** and **PL** channel keys to change languages. With either key focused, press **1** for English or **2** for Polish. The miniature cassette beside the keys switches between the dark **Tape** and light **Paper** themes.
 
 ## Save and reuse colour tapes
 
