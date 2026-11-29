@@ -23,6 +23,7 @@
   let localFormats = [];
   let localSizes = [];
   let localTrim = false;
+  let localGrade = false;
   const browserFormats = window.BrowserVideoExport?.formats() || [];
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
@@ -93,6 +94,11 @@
   function persist() {
     try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch { /* Optional on file URLs. */ }
   }
+  const gradePanel = window.createGradePanel({setTrack, onChange(availabilityChanged) {
+    for (const layer of layers) layer.key = null;
+    if (availabilityChanged) syncUI();
+    else invalidate();
+  }});
 
   // A separate entry per tape keeps a stale tab from replacing the whole collection.
   async function changeLibrary(action, id, name, colors) {
@@ -150,6 +156,7 @@
     byId("themeName").textContent = t(dark ? "themeTape" : "themePaper");
     byId("themeToggle").setAttribute("aria-pressed",String(dark));
     byId("themeToggle").title = t(dark ? "switchToPaper" : "switchToTape");
+    gradePanel.drawCurve();
   }
   function paletteFor(variant, id = prefs.palette) {
     if (id === "matuzale") return {palette:"custom", colors:stockColors};
@@ -267,7 +274,8 @@
     const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, color.palette, ...(color.colors || [])].join("|");
     if (layer.key !== key) {
       layer.renderer ??= BoxFilters.createRenderer();
-      layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, pitch:frame.pitch, lumaKey, ...color, time:frame.time});
+      layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, pitch:frame.pitch,
+        lumaKey, ...color, grade:gradePanel.current, time:frame.time});
       layer.key = key;
     }
     return layer.canvas;
@@ -546,6 +554,7 @@
         localFormats = info.apiVersion >= 2 ? videoFormats.filter(f => info.videoFormats?.includes(f)) : ["mp4"];
         localSizes = info.apiVersion >= 2 ? videoSizes.filter(size => info.videoSizes?.includes(size)) : ["source"];
         localTrim = info.videoTrim === true;
+        localGrade = info.videoGrade === true;
         if (dialog.open && !exportJob) configureExport();
       }
     } catch { /* Native imports work without a local server. */ }
@@ -651,8 +660,11 @@
       },"image/png");
     } catch { setStatus("frameSaveFailed",true); }
   });
+  function nativeSupportsSettings() {
+    return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current);
+  }
   function availableFormats() {
-    const native = localTrim || !clipRange.selection() ? localFormats : [];
+    const native = nativeSupportsSettings() ? localFormats : [];
     return videoFormats.filter(format => native.includes(format) || browserFormats.includes(format));
   }
 
@@ -665,7 +677,7 @@
   }
 
   function useLocalEncoder(format, size) {
-    return localFormats.includes(format) && localSizes.includes(size) && (localTrim || !clipRange.selection());
+    return localFormats.includes(format) && localSizes.includes(size) && nativeSupportsSettings();
   }
 
   function configureExport() {
@@ -705,15 +717,19 @@
     byId("exportSummary").textContent = t("export.summary", {
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
-    });
+    }) + (gradePanel.current ? " · " + t("grade.summary") : "");
     const range = clipRange.selection();
     let method = local ? "export.local" : "export.browser";
-    if (!fmt) method = localFormats.length && range && !localTrim ? "export.updateForTrim" : "export.unavailable";
-    else if (!knownDuration && !local) method = "export.unknownDuration";
+    if (!fmt) {
+      method = "export.unavailable";
+      if (localFormats.length && range && !localTrim) method = "export.updateForTrim";
+      if (localFormats.length && gradePanel.current && !localGrade) method = "export.updateForGrade";
+    } else if (!knownDuration && !local) method = "export.unknownDuration";
     else if (!canExport) method = "export.tooSmall";
     else if (!local && range && Math.round((range.endTime - range.startTime) * 1000) < 100) method = "export.browserShort";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
-    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.unknownDuration", "export.browserShort"].includes(method);
+    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.updateForGrade",
+      "export.unknownDuration", "export.browserShort"].includes(method);
   }
 
   function showExportError(message) {
@@ -752,6 +768,7 @@
       variant, shape, palette, pitch, opacity, format, size
     });
     if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
+    if (settings.grade) params.set("grade", JSON.stringify(settings.grade));
     if (settings.startTime !== undefined) {
       params.set("start", String(settings.startTime));
       // A converted preview can end a fraction of a frame later than its source.
@@ -780,7 +797,7 @@
     const range = clipRange.selection();
     const settings = {variant, shape: prefs.shape, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
       opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
-      format, size, width, height, ...range};
+      format, size, width, height, grade: gradePanel.current, ...range};
     const task = new AbortController();
     exportJob = task;
     const local = useLocalEncoder(format, size);
@@ -910,6 +927,7 @@
   if (initialShark) byId("pitch").value = "14";
   document.addEventListener("studio:language", () => {
     applyTheme();
+    gradePanel.sync();
     showSourceInfo();
     setStage(stageMessage);
     byId("status").textContent = t(statusMessage);

@@ -31,7 +31,7 @@ DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin
 # Serve only the files used by the editor. Inputs and generated media live outside this tree.
 PUBLIC_FILES = (
     'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js', 'browser-export.js',
-    'clip-range.js',
+    'clip-range.js', 'grading.js', 'grade-panel.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -44,6 +44,8 @@ MAX_OUTPUT = 1024**3
 MAX_SECONDS = 15 * 60
 MAX_PIXELS = 64_000_000
 VIDEO_SIZES = ('source', 'half', '1920', '1280', '854')
+GRADE_RANGES = {'exposure': (-2, 2), 'contrast': (-75, 100), 'saturation': (0, 200),
+                'red': (-75, 100), 'green': (-75, 100), 'blue': (-75, 100)}
 H264_AAC = ('-c:v', 'libx264', '-threads', '4', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart')
 VP9_OPUS = ('-c:v', 'libvpx-vp9', '-threads', '4', '-row-mt', '1', '-deadline', 'realtime', '-cpu-used', '7',
@@ -348,6 +350,24 @@ def number(text, low, high, name):
     return x
 
 
+def parse_grade(text):
+    if text is None:
+        return None
+    try:
+        if len(text) > 512:
+            raise ValueError
+        values = json.loads(text)
+        if not isinstance(values, dict) or not values.keys() <= GRADE_RANGES.keys():
+            raise ValueError
+        for key, value in values.items():
+            low, high = GRADE_RANGES[key]
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError
+    except (TypeError, ValueError):
+        raise StudioError('parameter', 400, name='grade') from None
+    return values
+
+
 @dataclass(frozen=True)
 class ClipRange:
     start_us: int
@@ -466,6 +486,7 @@ def process(path, folder, params, render, connected, media=None):
     colors = params.get('colors')
     file_format = params.get('format', 'mp4') if render else 'mp4'
     size = params.get('size', 'source') if render else 'source'
+    grade = parse_grade(params.get('grade')) if render else None
     if render:
         if file_format not in VIDEO_FORMATS:
             raise StudioError('video_format', 400)
@@ -538,6 +559,7 @@ def process(path, folder, params, render, connected, media=None):
             renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
                               '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
                               '--variant',variant, '--shape',shape, '--lumaKey',threshold, '--palette',palette,
+                              *(['--grade', json.dumps(grade)] if grade else []),
                               *(['--colors', colors] if palette == 'custom' else [])],
                               stdin=dec.stdout, stdout=subprocess.PIPE)
             dec.stdout.close()
@@ -670,7 +692,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == '/api-info':
             return self.message(200, {'token': self.server.token, 'apiVersion': 2,
-                                      'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES, 'videoTrim': True})
+                                      'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES,
+                                      'videoTrim': True, 'videoGrade': True})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])
@@ -697,7 +720,10 @@ class Handler(BaseHTTPRequestHandler):
         if not BUSY.acquire(timeout=.4):
             return self.error(429, 'busy')
         try:
-            params = {k:v[0] for k,v in parse_qs(uri.query,keep_blank_values=True,max_num_fields=16).items()}
+            fields = parse_qs(uri.query, keep_blank_values=True, max_num_fields=16)
+            if uri.path == '/render' and len(fields.get('grade', [])) > 1:
+                raise StudioError('parameter', 400, name='grade')
+            params = {k:v[0] for k,v in fields.items()}
             lengths = self.headers.get_all('Content-Length',[])
             if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,14}',lengths[0]) or self.headers.get('Transfer-Encoding'):
                 raise StudioError('content_length',411)
@@ -744,18 +770,23 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def matching_studio(port):
-    """Check the running copy using only its public, static landing page."""
+    """Check the page and grading asset without requesting a local session token."""
     connection = HTTPConnection('127.0.0.1', port, timeout=2)
     try:
-        expected = (STATIC / 'index.html').read_bytes()
-        connection.request('GET', '/', headers={'Connection': 'close'})
-        response = connection.getresponse()
-        return (response.status == 200
-                and response.headers.get_content_type() == 'text/html'
-                and response.getheader('X-Content-Type-Options') == 'nosniff'
-                and response.getheader('Cross-Origin-Resource-Policy') == 'same-origin'
-                and response.getheader('Content-Length') == str(len(expected))
-                and response.read(len(expected) + 1) == expected)
+        # After an in-place update an older process can serve the new HTML from
+        # disk while its in-memory public file list still omits the Colour lab.
+        for path in ('/', '/grading.js'):
+            expected = ASSETS[path].read_bytes()
+            connection.request('GET', path, headers={'Connection': 'close'})
+            response = connection.getresponse()
+            if (response.status != 200
+                    or (path == '/' and response.headers.get_content_type() != 'text/html')
+                    or response.getheader('X-Content-Type-Options') != 'nosniff'
+                    or response.getheader('Cross-Origin-Resource-Policy') != 'same-origin'
+                    or response.getheader('Content-Length') != str(len(expected))
+                    or response.read(len(expected) + 1) != expected):
+                return False
+        return True
     except (OSError, HTTPException):
         return False
     finally:
@@ -786,7 +817,8 @@ def main():
         if args.reuse and matching_studio(args.port):
             show_studio(args.port, args.no_open)
             return
-        parser.exit(1, f'Port {args.port} is in use. To start a separate session on an available port, '
+        parser.exit(1, f'Port {args.port} is in use. If an older Studio is running, press Ctrl+C in its terminal '
+                        'and relaunch to keep your saved tapes on this port. To start a separate session, '
                         'run python3 studio_server.py --port 0.\n')
     with server as srv:
         srv.address = f'127.0.0.1:{srv.server_port}'

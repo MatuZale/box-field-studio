@@ -1,6 +1,8 @@
 // Geometry, colour and rasterisation are shared by the canvas preview and the film encoder.
 (function (root) {
   'use strict';
+  const grading = typeof module === 'object' && module.exports ? require('./grading.js') : root.BoxGrade;
+  const samplerGradeCache = Symbol('samplerGradeCache');
   const clamp = (x, min = 0, max = 1) => Math.max(min, Math.min(x, max));
   const smooth = x => { const t = clamp(x); return t * t * (3 - 2 * t); };
   const packed = (r, g, b) => (255 << 24 | Math.round(b) << 16 | Math.round(g) << 8 | Math.round(r)) >>> 0;
@@ -176,6 +178,7 @@
 
   function createModel() {
     let customKey = null, customTones;
+    const gradeScratch = {};
     let classicBackground, previousTime = NaN, signature = '', states = new Map(), history = false, delta = 0;
     const masks = new Map();
     let maskBytes = 0, transitionPixels = new Uint32Array(0);
@@ -198,7 +201,7 @@
       return mask;
     }
     function reset() { previousTime = NaN; signature = ''; states.clear(); }
-    function paint(pixels, width, height, samples, columns, rows, opts) {
+    function paint(pixels, width, height, samples, columns, rows, opts, sharedGradeCache) {
       const classic = opts.variant === 'classic';
       const shapeId = shapeIds.get(opts.shape);
       const palette = opts.palette || (classic ? 'source' : 'reference');
@@ -209,8 +212,21 @@
         if (key !== customKey) { customTones = makeCustomRamp(opts.colors); customKey = key; }
       }
       const tones = palette === 'custom' ? customTones : referenceTones;
+      const curve = opts.grade && grading.transform(opts.grade);
+      const gradeKey = curve?.key || '';
+      if (gradeKey) {
+        const cache = sharedGradeCache || gradeScratch;
+        // Canvas snapshots can be shared between the two tape decks. The
+        // streaming encoder, by contrast, refills its source buffer every frame.
+        if (!sharedGradeCache || cache.source !== samples || cache.key !== gradeKey) {
+          if (cache.rgba?.length !== samples.length) cache.rgba = new Uint8Array(samples.length);
+          curve.applyTo(samples, cache.rgba);
+          if (sharedGradeCache) { cache.source = samples; cache.key = gradeKey; }
+        }
+        samples = cache.rgba;
+      }
       const time = Number(opts.time) || 0;
-      const stamp = [width, height, columns, rows, opts.variant, opts.lumaKey, useSource].join('/');
+      const stamp = [width, height, columns, rows, opts.variant, opts.lumaKey, useSource, gradeKey].join('/');
       history = !opts.reset && signature === stamp && time >= previousTime && time - previousTime < .35;
       if (!history) states.clear();
       delta = history ? Math.min(1, (time - previousTime) / .033) : 1;
@@ -387,6 +403,7 @@
   function createSampler() {
     const sampling=document.createElement('canvas');
     const sampler=sampling.getContext('2d',{willReadFrequently:true});
+    const gradeCache = {};
     return function sample(source,w,h,spacing) {
       const pitch=Math.max(2,spacing||24);
       const cols=Math.ceil(w/pitch),rows=Math.ceil(h/pitch);
@@ -394,16 +411,17 @@
       sampler.clearRect(0,0,cols,rows);
       sampler.imageSmoothingEnabled=true; sampler.imageSmoothingQuality='high';
       sampler.drawImage(source,0,0,cols,rows);
-      return {rgba:sampler.getImageData(0,0,cols,rows).data,cols,rows};
+      return {rgba:sampler.getImageData(0,0,cols,rows).data,cols,rows,[samplerGradeCache]:gradeCache};
     };
   }
   function createRenderer() {
     const model=createModel();
     let sample, out, pixels;
-    function drawSamples(ctx,{rgba,cols,rows},opts) {
+    function drawSamples(ctx,frame,opts) {
+      const {rgba,cols,rows}=frame;
       const w=ctx.canvas.width,h=ctx.canvas.height;
       if (!out || out.width!==w || out.height!==h) { out=ctx.createImageData(w,h); pixels=new Uint32Array(out.data.buffer); }
-      const stats=model.paint(pixels,w,h,rgba,cols,rows,opts);
+      const stats=model.paint(pixels,w,h,rgba,cols,rows,opts,frame[samplerGradeCache]);
       ctx.putImageData(out,0,0);
       return stats;
     }

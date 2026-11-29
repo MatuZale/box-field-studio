@@ -53,6 +53,65 @@ class VideoExportTests(unittest.TestCase):
                     studio.process(Path(folder) / 'missing-input', Path(folder), params, True, lambda: True)
                 self.assertEqual((err.exception.status, err.exception.code), (400, code))
 
+    def test_grade_values_are_checked_before_decoding(self):
+        self.assertIsNone(studio.parse_grade(None))
+        valid = {'exposure': -.7, 'contrast': 100, 'saturation': 0, 'red': -75, 'green': 17, 'blue': -26}
+        self.assertEqual(studio.parse_grade(json.dumps(valid)), valid)
+        self.assertEqual(studio.parse_grade('{"red": 3}'), {'red': 3})
+        for invalid in ('', '[]', 'null', 'nonsense', '{"red": null}', '{"red": true}', '{"red":"50"}',
+                        '{"gamma": 1}', '{"contrast": -76}', '{"green": 101}', '{"exposure": 2.1}',
+                        '{"saturation": -1}', '{"red": NaN}', '{"blue":1e999}', ' ' * 513):
+            with self.subTest(grade=invalid), self.assertRaises(studio.StudioError) as err:
+                studio.process(None, None, {'grade': invalid}, True, lambda: True)
+            self.assertEqual((err.exception.status, err.exception.details), (400, {'name': 'grade'}))
+
+    def test_grade_is_applied_to_filter_samples_in_trimmed_video(self):
+        try:
+            ffmpeg = studio.executable('ffmpeg')
+            studio.executable('node')
+            available = studio.video_formats(ffmpeg)
+        except studio.StudioError:
+            self.skipTest('The local video tools are not installed')
+        if not available:
+            self.skipTest('This installation has no supported video profiles')
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / 'two-colours.mkv'
+            pixel_count = 64 * 48
+            frame_bytes = pixel_count * 3
+            frames = bytes((198, 65, 23)) * (4 * pixel_count) + bytes((35, 202, 51)) * (4 * pixel_count)
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-s', '64x48', '-framerate', '10',
+                            '-pix_fmt', 'rgb24', '-i', 'pipe:0', '-c:v', 'ffv1', str(source)],
+                           input=frames, check=True, timeout=10)
+
+            def render(opacity='1', grade=None):
+                params = {'format': available[0], 'variant': 'classic', 'palette': 'source',
+                          'start': '.2', 'end': '.6', 'opacity': opacity}
+                if grade is not None:
+                    params['grade'] = json.dumps(grade)
+                out = studio.process(source, folder, params, True, lambda: True)
+                return subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(out), '-an', '-fps_mode',
+                                                'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'],
+                                               timeout=10)
+
+            def means(data, offset):
+                frame = data[offset:offset + frame_bytes]
+                return [sum(frame[c::3]) / pixel_count for c in range(3)]
+
+            original = render()
+            self.assertEqual(original, render(grade={'exposure': 0, 'contrast': 0, 'saturation': 100,
+                                                     'red': 0, 'green': 0, 'blue': 0}))
+            grey = render(grade={'saturation': 0})
+            self.assertEqual(len(grey), 4 * frame_bytes)
+            last = len(grey) - frame_bytes
+            for offset in (0, last):
+                rgb, mono = means(original, offset), means(grey, offset)
+                self.assertGreater(max(rgb) - min(rgb), 60)
+                self.assertLess(max(mono) - min(mono), 10)
+            self.assertGreater(means(grey, last)[0], means(grey, 0)[0] + 20)
+            self.assertEqual(render('0', {'red': 80, 'exposure': 1}), render('0'))
+
     def test_available_profiles_encode_a_real_miniature_movie(self):
         try:
             ffmpeg, ffprobe = studio.executable('ffmpeg'), studio.executable('ffprobe')

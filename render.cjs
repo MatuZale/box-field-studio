@@ -2,7 +2,7 @@
 const {parseArgs} = require('node:util');
 const {createModel} = require('./filters.js');
 async function main() {
-  const names = ['width','height','fps','pitch','variant','shape','lumaKey','palette','colors'];
+  const names = ['width','height','fps','pitch','variant','shape','lumaKey','palette','colors','grade'];
   const {values} = parseArgs({options:Object.fromEntries(names.map(k=>[k,{type:'string'}]))});
   const w=Number(values.width), h=Number(values.height), pitch=Number(values.pitch), fps=Number(values.fps);
   if (![w,h].every(x=>Number.isInteger(x) && x>0 && x<=8192) || w*h>16777216 ||
@@ -22,6 +22,7 @@ async function main() {
       throw Error('Use 1 to 12 comma-separated RRGGBB colours. / Podaj od 1 do 12 kolorów RRGGBB oddzielonych przecinkami.');
     colors=stops.map(hex=>'#'+hex.toUpperCase());
   }
+  const grade = values.grade === undefined ? undefined : JSON.parse(values.grade);
   const cols=Math.ceil(w/pitch), rows=Math.ceil(h/pitch);
   const input=Buffer.alloc(cols*rows*4), out=Buffer.alloc(w*h*4), pixels=new Uint32Array(out.buffer,out.byteOffset,w*h);
   const model=createModel(); let used=0, index=0;
@@ -31,7 +32,7 @@ async function main() {
       const bytes=Math.min(chunk.length-offset,input.length-used);
       chunk.copy(input,used,offset,offset+bytes); used+=bytes; offset+=bytes;
       if (used!==input.length) continue;
-      model.paint(pixels,w,h,input,cols,rows,{variant:values.variant,shape,palette,colors,lumaKey,time:index++/fps});
+      model.paint(pixels,w,h,input,cols,rows,{variant:values.variant,shape,palette,colors,lumaKey,grade,time:index++/fps});
       // Reuse the backing store only after the OS has consumed the frame.
       await new Promise((resolve,reject)=>process.stdout.write(out,err=>err?reject(err):resolve()));
       used=0;

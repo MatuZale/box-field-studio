@@ -14,6 +14,14 @@ Turn a photo or video into a grid of numbered shapes. Compare fixed and merging 
 
 On the public site, your browser reads the selected file on your device. Imported photos and videos are never uploaded. Use the **EN** and **PL** channel keys to change languages. With either key focused, press **1** for English or **2** for Polish. The miniature cassette beside the keys switches between the dark **Tape** and light **Paper** themes.
 
+## Grade a shot
+
+Open **Colour lab** at the top of the settings pane. Start with **Source RGB** to see how the colours in your file respond. **Exposure** adjusts brightness in stops, **Contrast** shapes the shadows and highlights together, and **Saturation** runs from greyscale at 0% to double strength at 200%. Under **Channel contrast**, adjust red, green and blue separately. The curves show what each channel does to a ramp from black to white.
+
+The filter samples the adjusted colours before it assigns numbers, merges cells or maps them to a tape. With a custom tape, its swatches stay the colours you chose. The adjustments change where those colours appear. Both sides of a two-tape comparison use the same grade, and **Source** shows the original. Toggle **Apply grading** to compare the result on a paused frame or an IN/OUT loop. Your settings stay in this browser until you change or reset them.
+
+The same controls apply to **Save PNG** and **Save video**, including a marked clip. [Open the Colour lab on the demo](https://matuzale.github.io/box-field-studio/#gradePanel)
+
 ## Loop a shot and compare tapes
 
 [Open the tape comparison on the Clifford demo](https://matuzale.github.io/box-field-studio/?compare=tapes)

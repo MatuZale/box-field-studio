@@ -1272,6 +1272,138 @@ select {
   #comparison select { min-height: 44px; font-size: 16px; }
 }
 
+.grade-lab {
+  --grade-red: #f47c79;
+  --grade-green: #8bc8a0;
+  --grade-blue: #88acfa;
+  --grade-neutral: #f4dfbb;
+  --grade-grid: #45404c;
+  --grade-screen: #1a181e;
+}
+:root[data-theme="paper"] .grade-lab {
+  --grade-red: #b33f43;
+  --grade-green: #43704d;
+  --grade-blue: #3e61a3;
+  --grade-neutral: #51453c;
+  --grade-grid: #cec3ae;
+  --grade-screen: #efe8d9;
+}
+.grade-lab summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink);
+  font: 700 18px/1.2 var(--sans);
+  letter-spacing: -.045em;
+}
+.grade-lab summary::-webkit-details-marker { display: none; }
+.grade-lab:not([open]) { padding-block: 8px; }
+.grade-lab summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.grade-icon { flex: none; width: 25px; height: 22px; }
+.grade-icon rect { fill: var(--grade-screen); stroke: var(--frame); }
+.grade-icon path { fill: none; stroke-width: 1.4; stroke-linejoin: round; }
+.grade-icon path:nth-of-type(1) { stroke: var(--grade-red); }
+.grade-icon path:nth-of-type(2) { stroke: var(--grade-green); }
+.grade-icon path:nth-of-type(3) { stroke: var(--grade-blue); }
+#gradeIndicator {
+  color: var(--link);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0;
+}
+.grade-chevron {
+  flex: none;
+  width: 12px;
+  height: 8px;
+  margin-inline-start: auto;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+}
+.grade-lab[open] .grade-chevron { transform: rotate(180deg); }
+.grade-hint { margin: 8px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.grade-actions, .grade-switch, #gradeReset { display: flex; align-items: center; gap: 7px; }
+.grade-actions { justify-content: space-between; }
+.grade-switch { min-height: 32px; cursor: pointer; font: 600 12px var(--sans); }
+.grade-switch input {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 26px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--frame);
+  border-radius: 3px;
+  background: var(--recess);
+  box-shadow: inset 0 1px 2px var(--shadow-line);
+  cursor: pointer;
+}
+.grade-switch input::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 9px;
+  border-radius: 1px;
+  background: var(--muted);
+}
+.grade-switch input:checked { border-color: var(--retro-lit-edge); background: var(--retro-lit-key); }
+.grade-switch input:checked::before { left: 13px; background: var(--retro-lit); }
+#gradeReset {
+  min-height: 32px;
+  padding: 3px 8px;
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--ink);
+  font: 600 11px var(--sans);
+}
+#gradeReset:enabled:hover { border-color: var(--accent); }
+#gradeReset svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.grade-scope {
+  margin: 10px 0 13px;
+  padding: 7px 8px 6px;
+  border: 1px solid var(--retro-bezel-edge);
+  border-radius: 4px;
+  background: var(--grade-screen);
+}
+.grade-scope figcaption { margin-bottom: 5px; color: var(--ink); font: 600 10px var(--mono); }
+#gradeCurve {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 24 / 7;
+  border: 1px solid var(--grade-grid);
+  background-image: linear-gradient(to right, var(--grade-grid) 1px, transparent 1px), linear-gradient(to top, var(--grade-grid) 1px, transparent 1px);
+  background-size: 12.5% 25%;
+}
+.grade-axis { display: flex; justify-content: space-between; margin-top: 3px; color: var(--muted); font: 600 9px var(--mono); }
+.grade-setting { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 7px; }
+.grade-setting + .grade-setting { margin-top: 4px; }
+.grade-setting:has(input:disabled) { opacity: .58; }
+.grade-setting input:disabled { cursor: default; }
+.grade-setting label, .grade-channels legend { color: var(--ink); font: 600 13px var(--sans); }
+.grade-setting output { color: var(--link); font: 600 11px var(--mono); text-align: end; }
+.grade-lab > .grade-setting input { grid-column: 1 / -1; }
+.grade-channels { min-inline-size: 0; margin: 12px 0 0; padding: 0; border: 0; }
+.grade-channels legend { width: 100%; margin-bottom: 5px; padding: 8px 0 0; border-top: 1px solid var(--hair); }
+.grade-channels .grade-setting { grid-template-columns: 7.5ch minmax(0,1fr) 5ch; }
+.grade-channels label { font-size: 12px; }
+.grade-channels .grade-setting:has(#gradeRed) { --slider: var(--grade-red); }
+.grade-channels .grade-setting:has(#gradeGreen) { --slider: var(--grade-green); }
+.grade-channels .grade-setting:has(#gradeBlue) { --slider: var(--grade-blue); }
+.grade-channels output { color: var(--slider); }
+@media (pointer: coarse) {
+  .grade-lab summary, .grade-switch, #gradeReset { min-height: 44px; }
+  .grade-setting input[type="range"] { height: 36px; }
+}
+@media (forced-colors: active) {
+  .grade-switch input { appearance: auto; }
+  .grade-switch input::before { display: none; }
+}
+
 .palette-lab {
   grid-area: palette;
   container-type: inline-size;
