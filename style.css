@@ -971,6 +971,33 @@ select {
 .tape-choice[data-bank="source"] .tape-case { --paper: #bee1da; --shell: #2d3c3c; }
 .tape-choice[data-bank="matuzale"] .tape-case { --paper: #f4d39f; --shell: #493831; }
 .tape-choice[data-bank="custom"] .tape-case { --paper: #d2dff8; --shell: #303644; }
+.tape-choice[data-bank="saved"] .tape-case { --paper: #eff0d5; --shell: #3e4037; }
+.tape-choice[data-bank="saved"] .tape-paper {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 5px;
+  padding: 6% 5% 12%;
+  aspect-ratio: auto;
+}
+.tape-choice[data-bank="saved"] .tape-title {
+  position: relative;
+  inset: auto;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-align: left;
+  unicode-bidi: plaintext;
+  line-height: 1.24;
+}
+.tape-choice[data-bank="saved"] .tape-window {
+  position: relative;
+  inset: auto;
+  width: 78%;
+  height: clamp(12px, 1.5vw, 23px);
+  align-self: center;
+}
 .tape-choice:hover .tape-case { border-color: var(--muted); }
 .tape-choice:has(:checked) .tape-case {
   outline: 2px solid var(--accent);
@@ -1088,6 +1115,49 @@ select {
 .bank-limit, .editor-error { margin: 8px 0 0; font: 600 11px var(--sans); }
 .bank-limit { color: var(--muted); }
 .editor-error { color: var(--link); }
+
+.tape-library {
+  display: grid;
+  gap: 6px;
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px solid var(--hair);
+}
+.tape-library > label { width: fit-content; font-size: 12px; font-weight: 600; }
+.library-row, .delete-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.library-row input {
+  flex: 1 1 11rem;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--ink);
+  font: 500 14px var(--sans);
+}
+.library-row input[aria-invalid="true"] { border-color: var(--accent); }
+.tape-library button {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--ink);
+  font: 600 12px var(--sans);
+}
+.tape-library button:enabled:hover { border-color: var(--accent); }
+#saveTape { color: var(--action-ink); background: var(--action); border-color: var(--action); }
+#deleteTape { color: var(--muted); }
+.delete-prompt {
+  padding: 8px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+}
+#deleteQuestion { flex: 1 1 12rem; overflow-wrap: anywhere; font-size: 13px; }
+#confirmDeleteTape { border-color: var(--accent); }
+.tape-library .editor-error { margin-top: 0; }
 
 .shape-field { margin-top: 15px; }
 .shape-field legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; padding: 0; }

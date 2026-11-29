@@ -1,6 +1,6 @@
 "use strict";
 
-window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
+window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSave, onRename, onDelete}) {
   const byId = id => document.getElementById(id);
   const t = (key, values) => window.StudioI18n.t(key, values);
   const bank = byId("tape");
@@ -9,6 +9,21 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
   const hex = byId("colourHex");
   const error = byId("colourError");
   const limit = byId("bankLimit");
+  const form = byId("libraryForm");
+  const nameField = byId("tapeName");
+  const save = byId("saveTape");
+  const rename = byId("renameTape");
+  const remove = byId("deleteTape");
+  const prompt = byId("deletePrompt");
+  const libraryFeedback = byId("libraryError");
+  const namedCards = new Map();
+  const builtin = [...bank.querySelectorAll("input[name=palette]")];
+  const customCard = builtin.find(radio => radio.value === "custom").parentElement;
+  const stockCard = builtin.find(radio => radio.value === "matuzale").parentElement;
+  let entries = new Map();
+  let lastTapes;
+  let libraryError = "";
+  let busy = false;
   const minStops = 1;
   const maxStops = 12;
   const reference = ["#221B4D", "#638FC0", "#ACE29E", "#E8B49B", "#F3E8ED"];
@@ -28,7 +43,136 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
   }
 
   function editedColors() {
-    return state.palette === "matuzale" ? stockColors : state.colors;
+    if (state.palette === "matuzale") return stockColors;
+    return entries.get(state.palette)?.colors || state.colors;
+  }
+
+  function changeEditedColors(colors) {
+    const original = entries.get(state.palette);
+    const draftName = nameField.value;
+    const keepName = state.palette === "matuzale" || (original && draftName.trim() !== original.name);
+    onChange("custom", colors);
+    if (keepName && state.palette === "custom") nameField.value = draftName;
+  }
+
+  function syncShelf(tapes) {
+    const focused = document.activeElement;
+    const restoreFocus = focused?.name === "palette" && namedCards.has(focused.value);
+    let previous = stockCard;
+    entries = new Map(tapes.map(tape => [tape.id, tape]));
+    for (const [id, card] of namedCards) {
+      if (!entries.has(id)) {
+        card.remove();
+        namedCards.delete(id);
+      }
+    }
+    for (const tape of tapes) {
+      let card = namedCards.get(tape.id);
+      if (!card) {
+        card = customCard.cloneNode(true);
+        card.dataset.bank = "saved";
+        card.querySelector(".tape-title").removeAttribute("data-i18n");
+        card.querySelector("input").value = tape.id;
+        namedCards.set(tape.id, card);
+      }
+      const title = card.querySelector(".tape-title");
+      if (title.textContent !== tape.name) title.textContent = tape.name;
+      card.style.setProperty("--tape-colours", ribbon(tape.colors));
+      if (previous.nextElementSibling !== card) previous.after(card);
+      previous = card;
+    }
+    if (restoreFocus && document.activeElement !== focused) {
+      const target = namedCards.get(focused.value) || namedCards.get(state.palette) || customCard;
+      target.querySelector("input").focus({preventScroll: true});
+    }
+  }
+
+  function showFormError(key) {
+    libraryError = key || "";
+    libraryFeedback.textContent = key ? t(key) : "";
+    libraryFeedback.hidden = !key;
+    if (["bank.nameEmpty", "bank.nameLong", "bank.nameTaken"].includes(key)) {
+      nameField.setAttribute("aria-invalid", "true");
+    } else {
+      nameField.removeAttribute("aria-invalid");
+    }
+  }
+
+  function closePrompt() {
+    prompt.hidden = true;
+    remove.setAttribute("aria-expanded", "false");
+  }
+
+  function paintForm(previousId, previousName) {
+    const tape = entries.get(state.palette);
+    if (state.palette !== previousId) {
+      closePrompt();
+      showFormError("");
+      nameField.value = tape?.name || "";
+    } else if (tape && tape.name !== previousName && nameField.value === previousName) {
+      nameField.value = tape.name;
+    }
+    if (libraryError) showFormError(libraryError);
+    save.textContent = t(tape ? "bank.copy" : "bank.save");
+    rename.hidden = !tape;
+    remove.hidden = !tape;
+    if (tape) byId("deleteQuestion").textContent = t("bank.deleteQuestion", {name: tape.name});
+  }
+
+  function copyName(name) {
+    const names = new Set([...entries.values()].map(tape => tape.name.normalize("NFC").toLowerCase()));
+    const suffix = t("bank.copySuffix");
+    for (let n = 1; ; n++) {
+      const end = n === 1 ? " (" + suffix + ")" : " (" + suffix + " " + n + ")";
+      // Keep whole Unicode characters while respecting the input's UTF-16 limit.
+      let stem = "";
+      for (const character of name) {
+        if (stem.length + character.length + end.length > nameField.maxLength) break;
+        stem += character;
+      }
+      const candidate = stem.trimEnd() + end;
+      if (!names.has(candidate.normalize("NFC").toLowerCase())) return candidate;
+    }
+  }
+
+  async function submit(action) {
+    if (busy) return;
+    const palette = state.palette;
+    const tape = entries.get(palette);
+    let name = nameField.value.trim().normalize("NFC");
+    if (action !== "delete" && (!name || name.length > nameField.maxLength)) {
+      showFormError(name ? "bank.nameLong" : "bank.nameEmpty");
+      nameField.focus();
+      return;
+    }
+    if (action === "save" && tape && name === tape.name) name = copyName(name);
+    if (action !== "save" && !tape) return;
+    showFormError("");
+    byId("libraryStatus").textContent = "";
+    busy = true;
+    form.setAttribute("aria-busy", "true");
+    let result;
+    try {
+      if (action === "save") result = await onSave(name, [...editedColors()]);
+      else if (action === "rename") result = await onRename(tape.id, name);
+      else result = await onDelete(tape.id);
+    } catch {
+      result = "bank.saveFailed";
+    } finally {
+      busy = false;
+      form.removeAttribute("aria-busy");
+    }
+    if (result) {
+      showFormError(result);
+      if (nameField.hasAttribute("aria-invalid")) nameField.focus();
+    } else {
+      closePrompt();
+      const selectedTape = entries.get(state.palette);
+      const notice = {save: "bank.saved", rename: "bank.renamed", delete: "bank.deleted"};
+      byId("libraryStatus").textContent = t(notice[action], {name: action === "delete" ? tape.name : selectedTape?.name || name});
+      if (action === "rename") nameField.value = selectedTape?.name || "";
+      else bank.querySelector("input:checked")?.focus();
+    }
   }
 
   function normalizeHex(value) {
@@ -83,24 +227,34 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
 
   function update(next) {
     const key = [window.StudioI18n.language, next.palette, next.variant, next.both, ...next.colors].join("|");
-    if (key === renderKey) return;
+    const shelfChanged = next.tapes !== lastTapes;
+    if (key === renderKey && !shelfChanged) return;
+    const previousId = state?.palette;
+    const previousName = entries.get(previousId)?.name;
     renderKey = key;
     state = next;
+    if (shelfChanged) {
+      lastTapes = next.tapes;
+      syncShelf(next.tapes || []);
+    }
     const {palette, variant, both} = state;
     const autoColors = both ? [...rgb, ...reference] : variant === "classic" ? rgb : reference;
     const samples = {auto: autoColors, reference, source: rgb, matuzale: stockColors, custom: state.colors};
-    for (const radio of bank.querySelectorAll("input[name=palette]")) {
+    for (const radio of builtin) {
       radio.checked = radio.value === palette;
       radio.parentNode.style.setProperty("--tape-colours", ribbon(samples[radio.value]));
     }
+    const named = namedCards.get(palette);
+    if (named) named.querySelector("input").checked = true;
     const notes = {
       auto: both ? "bank.autoBoth" : variant === "classic" ? "bank.autoClassic" : "bank.autoMerged",
       reference: "bank.referenceNote", source: "bank.sourceNote",
       matuzale: "bank.brandHint", custom: "bank.customHint"
     };
-    byId("bankNote").textContent = t(notes[palette]);
-    const editable = palette === "custom" || palette === "matuzale";
+    byId("bankNote").textContent = t(named ? "bank.savedHint" : notes[palette]);
+    const editable = Boolean(named) || palette === "custom" || palette === "matuzale";
     byId("tapeControls").hidden = !editable;
+    paintForm(previousId, previousName);
     if (editable) paintStops();
   }
 
@@ -112,7 +266,7 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
     const colors = [...editedColors()];
     if (color !== colors[selected]) {
       colors[selected] = color;
-      onChange("custom", colors);
+      changeEditedColors(colors);
     }
     if (hex.value !== color) hex.value = color;
     clearError();
@@ -131,6 +285,34 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
 
   bank.addEventListener("change", event => {
     if (event.target.name === "palette") onChange(event.target.value);
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (prompt.hidden) submit("save");
+  });
+  nameField.addEventListener("input", () => {
+    showFormError("");
+    closePrompt();
+  });
+  rename.addEventListener("click", () => submit("rename"));
+  remove.addEventListener("click", () => {
+    if (busy) return;
+    showFormError("");
+    prompt.hidden = false;
+    remove.setAttribute("aria-expanded", "true");
+    byId("cancelDeleteTape").focus();
+  });
+  function cancelDelete() {
+    closePrompt();
+    remove.focus();
+  }
+  byId("cancelDeleteTape").addEventListener("click", cancelDelete);
+  byId("confirmDeleteTape").addEventListener("click", () => submit("delete"));
+  prompt.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelDelete();
+    }
   });
   swatches.addEventListener("change", event => {
     if (event.target.name !== "tape-stop") return;
@@ -163,7 +345,7 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
       return Math.round((start + end) / 2).toString(16).padStart(2, "0");
     });
     colors.splice(++selected, 0, "#" + mid.join("").toUpperCase());
-    onChange("custom", colors);
+    changeEditedColors(colors);
     focusStop();
   });
   byId("removeColour").addEventListener("click", () => {
@@ -171,13 +353,13 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors}) {
     if (colors.length <= minStops) return;
     colors.splice(selected, 1);
     selected = Math.min(selected, colors.length - 1);
-    onChange("custom", colors);
+    changeEditedColors(colors);
     focusStop();
   });
   byId("reverseColors").addEventListener("click", () => {
     const colors = [...editedColors()].reverse();
     selected = colors.length - selected - 1;
-    onChange("custom", colors);
+    changeEditedColors(colors);
     // A symmetrical palette can keep its colours while the selected position changes.
     paintStops();
   });

@@ -25,19 +25,100 @@
 
   const stockColors = ["#F4B72E","#EE7848","#DF5172","#AB63BB","#6E9AFF"];
   const prefsKey = "matuzale.box-field.studio.1";
+  const tapePrefix = "matuzale.box-field.library.1.";
+  const presetIds = ["auto","reference","source","matuzale","custom"];
+  const presetNames = presetIds.flatMap(id => window.StudioLabels["bank." + id]);
   const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square"};
+  let tapes = [];
+  let activeTape;
+
+  function validColors(colors) {
+    return Array.isArray(colors) && colors.length >= 1 && colors.length <= 12 &&
+      colors.every(color => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color));
+  }
+
+  function readTapes() {
+    const result = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(tapePrefix)) continue;
+      const id = key.slice(tapePrefix.length);
+      if (!/^tape-[a-f0-9]{32}$/.test(id)) continue;
+      let tape;
+      try { tape = JSON.parse(localStorage.getItem(key)); } catch { continue; }
+      if (typeof tape?.name !== "string" || !tape.name.trim() || tape.name.length > 48 ||
+          !validColors(tape.colors) || !Number.isFinite(tape.created)) continue;
+      result.push({id, name: tape.name, colors: tape.colors.map(c => c.toUpperCase()), created: tape.created});
+    }
+    return result.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+  }
+
   try {
+    tapes = readTapes();
     const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}");
     if (["tape","paper"].includes(saved.theme)) prefs.theme = saved.theme;
-    if (["auto","reference","source","matuzale","custom"].includes(saved.palette)) prefs.palette = saved.palette;
-    if (["square","circle","diamond","hexagon"].includes(saved.shape)) prefs.shape = saved.shape;
-    if (Array.isArray(saved.colors) && saved.colors.length >= 1 && saved.colors.length <= 12 && saved.colors.every(c=>typeof c==="string" && /^#[0-9a-f]{6}$/i.test(c))) {
-      prefs.colors = saved.colors.map(c=>c.toUpperCase());
+    if (presetIds.includes(saved.palette) || tapes.some(tape => tape.id === saved.palette)) {
+      prefs.palette = saved.palette;
+    } else if (typeof saved.palette === "string" && saved.palette.startsWith("tape-")) {
+      prefs.palette = "custom";
     }
+    if (["square","circle","diamond","hexagon"].includes(saved.shape)) prefs.shape = saved.shape;
+    if (validColors(saved.colors)) prefs.colors = saved.colors.map(c => c.toUpperCase());
   } catch { /* The editor also works without persistent local storage. */ }
   function persist() {
     try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch { /* Optional on file URLs. */ }
   }
+
+  // A separate entry per tape keeps a stale tab from replacing the whole collection.
+  async function changeLibrary(action, id, name, colors) {
+    function write() {
+      const current = readTapes();
+      const existing = current.find(tape => tape.id === id);
+      if (action !== "save" && !existing) return "bank.missingTape";
+      if (action === "delete") {
+        localStorage.removeItem(tapePrefix + id);
+        tapes = current.filter(tape => tape.id !== id);
+        if (prefs.palette === id) usePalette("custom");
+        else syncUI();
+        return null;
+      }
+      const label = name.trim().normalize("NFC");
+      if (!label) return "bank.nameEmpty";
+      if (label.length > 48) return "bank.nameLong";
+      const sameName = other => other.normalize("NFC").toLowerCase() === label.toLowerCase();
+      if (presetNames.some(sameName) || current.some(tape => tape.id !== id && sameName(tape.name))) {
+        return "bank.nameTaken";
+      }
+      let tape;
+      if (action === "rename") {
+        tape = {...existing, name: label};
+      } else {
+        if (!validColors(colors)) return "bank.saveFailed";
+        const random = crypto.getRandomValues(new Uint8Array(16));
+        const tapeId = "tape-" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("");
+        const created = Math.max(Date.now(), (current.at(-1)?.created ?? 0) + 1);
+        tape = {id: tapeId, name: label, colors: [...colors], created};
+      }
+      localStorage.setItem(tapePrefix + tape.id, JSON.stringify(tape));
+      tapes = action === "rename" ? current.map(item => item.id === id ? tape : item) : [...current, tape];
+      if (action === "save") usePalette(tape.id);
+      else syncUI();
+      return null;
+    }
+    try {
+      // Coordinate name reservations across tabs as well as individual record writes.
+      return navigator.locks ? await navigator.locks.request(tapePrefix, write) : write();
+    } catch { return "bank.saveFailed"; }
+  }
+  window.addEventListener("storage", event => {
+    if (event.key !== null && !event.key.startsWith(tapePrefix)) return;
+    try { tapes = readTapes(); } catch { return; }
+    if (!presetIds.includes(prefs.palette) && !tapes.some(tape => tape.id === prefs.palette)) {
+      prefs.palette = "custom";
+    }
+    syncUI();
+  });
+
   function applyTheme() {
     const dark=prefs.theme==="tape";
     document.documentElement.dataset.theme=prefs.theme;
@@ -47,10 +128,16 @@
   }
   function paletteFor(variant) {
     if (prefs.palette==="matuzale") return {palette:"custom",colors:stockColors};
+    if (activeTape) return {palette:"custom",colors:activeTape.colors};
     if (prefs.palette==="custom") return {palette:"custom",colors:prefs.colors};
     return {palette:prefs.palette==="auto" ? (variant==="classic"?"source":"reference") : prefs.palette};
   }
-  const tapeEditor = window.createTapeEditor({stockColors, onChange: usePalette});
+  const tapeEditor = window.createTapeEditor({
+    stockColors, onChange: usePalette,
+    onSave: (name, colors) => changeLibrary("save", null, name, colors),
+    onRename: (id, name) => changeLibrary("rename", id, name),
+    onDelete: id => changeLibrary("delete", id)
+  });
   function usePalette(next, colors) {
     const tapeChanged = next !== prefs.palette;
     prefs.palette = next;
@@ -181,7 +268,8 @@
     const compare = selected("view") === "split";
     const pair = byId("pair").value;
     const both = compare && pair === "variants";
-    tapeEditor.update({palette: prefs.palette, colors: prefs.colors, variant, both});
+    activeTape = tapes.find(tape => tape.id === prefs.palette);
+    tapeEditor.update({palette: prefs.palette, colors: prefs.colors, variant, both, tapes});
     byId("keySetting").hidden = !both && variant !== "classic";
     byId("comparison").hidden = !compare;
     byId("splitLine").hidden = !compare || !active;
