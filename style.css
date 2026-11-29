@@ -534,30 +534,110 @@ button:disabled {
 
 #splitLine {
   position: absolute;
-  inset: 0 auto 0 var(--split,50%);
+  inset: 0 auto 0 clamp(0px, var(--split,50%), calc(100% - 1px));
   width: 1px;
   background: #fff5db;
   box-shadow: 0 0 0 1px #18141b55;
   pointer-events: none;
 }
 
-.split-tags {
-  display: flex;
-  justify-content: space-between;
-  gap: 3px;
+#previewSplit {
   position: absolute;
-  inset: auto 5px 5px;
+  z-index: 2;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 100%;
+  height: 44px;
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+#previewSplit::-webkit-slider-runnable-track {
+  height: 100%; background: transparent;
+}
+#previewSplit::-moz-range-track {
+  height: 100%; background: transparent;
+}
+/* The thin native thumb maps the entire image width to 0–100%.
+   Its visible grip stays inside the picture at either edge. */
+#previewSplit::-webkit-slider-thumb {
+  width: 1px; height: 100%; margin: 0; border: 0; background: transparent; box-shadow: none;
+}
+#previewSplit::-moz-range-thumb {
+  width: 1px; height: 100%; border: 0; background: transparent; box-shadow: none;
+}
+.split-grip {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: clamp(18px, var(--split,50%), calc(100% - 18px));
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 26px;
+  border: 1px solid #fbe6bd;
+  border-radius: 6px;
+  background: #29252de8;
+  box-shadow: 0 1px 3px #090711bd;
+  color: #ffe6b9;
   pointer-events: none;
 }
-
+.split-grip svg {
+  width: 27px; height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#previewSplit[hidden] + .split-grip { display: none; }
+#previewSplit:focus-visible { outline: none; }
+#previewSplit:focus-visible + .split-grip {
+  outline: 3px solid #8fb6ff;
+  outline-offset: 2px;
+  background: #181626;
+}
+@media (pointer: coarse) { .split-grip { height: 29px; } }
+.split-tags {
+  position: absolute;
+  inset: auto 0 5px;
+  display: grid;
+  grid-template-columns: minmax(0, var(--split, 50%)) minmax(0, 1fr);
+  align-items: end;
+  pointer-events: none;
+}
+.split-side {
+  display: flex;
+  min-width: 0;
+  container: split-side / inline-size;
+}
+.split-side:last-child { justify-content: flex-end; }
 .split-tags span {
-  font: 600 9px var(--mono);
+  min-width: 0;
+  max-width: calc(100% - 10px);
+  margin-inline: 5px;
+  padding: 2px 5px;
   color: #fff8e8;
   background: #191721e8;
-  max-width: 49%;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  padding: 2px 5px;
+  font: 600 9px/1.3 var(--mono);
+  overflow-wrap: anywhere;
+}
+#rightName { text-align: right; }
+@container split-side (max-width: 90px) {
+  .split-tags span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
+@container split-side (max-width: 54px) {
+  .split-tags span { display: none; }
 }
 
 .transport {
@@ -1125,6 +1205,71 @@ select {
 
 #comparison select {
   margin-top: 6px;
+}
+
+#tapeComparison {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 8px 0 0;
+  padding: 8px;
+  border: 1px solid var(--retro-bezel-edge);
+  border-radius: 5px;
+  background: var(--retro-bezel);
+}
+.split-tape-slot {
+  display: grid;
+  grid-template-columns: 5.8em minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font: 600 12px var(--sans);
+}
+.split-tape-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.2;
+}
+.split-tape-side svg {
+  flex: none;
+  width: 15px;
+  height: 13px;
+  color: var(--retro-lit);
+}
+.split-tape-side rect { fill: none; stroke: currentColor; }
+.split-tape-side path { fill: currentColor; }
+.split-tape-picker {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+#tapeComparison select {
+  display: block;
+  height: 39px;
+  margin: 0;
+  padding: 4px 5px 9px;
+  text-overflow: ellipsis;
+}
+.split-tape-stripe {
+  position: absolute;
+  inset: auto 3px 3px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--tape-stripe, var(--track));
+  pointer-events: none;
+}
+#exportTapeNote {
+  margin-block: 7px;
+  padding-left: 9px;
+  border-left: 2px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  #comparison select { min-height: 44px; font-size: 16px; }
 }
 
 .palette-lab {

@@ -2,7 +2,7 @@
 
 Turn a photo or video into a grid of numbered shapes. Compare fixed and merging cells on the same frame, change their shape and colours, and save the result. [Open Box Field Studio](https://matuzale.github.io/box-field-studio/)
 
-![The Clifford attractor in Box Field Studio beside a shelf of illustrated colour tapes](docs/studio-preview.webp)
+![The same Clifford frame in Baltic Dusk on the left and Coral Radio on the right, with the IN/OUT loop and tape selectors visible](docs/studio-preview.webp)
 
 ## Try it with your own image
 
@@ -10,15 +10,17 @@ Turn a photo or video into a grid of numbered shapes. Compare fixed and merging 
 2. Select **Fixed cells** or **Merged cells** and choose a square, circle, diamond or hexagon. Adjust **Grid spacing** to change the amount of detail and **Layer opacity** to blend the filter with the source.
 3. Pick a tape from the bank. **Auto** uses each filter’s default colours, **Reference** maps brightness to the reference palette, and **Source RGB** samples colours from your file. **Matuzale** starts with five colours. **Custom** opens your current draft.
 4. Select a swatch to edit it with the colour picker or type a hex value, such as `#F4B72E`. Add or remove colours to build a tape with **1 to 12 swatches**, or reverse their order.
-5. Choose **Compare** and use the split slider to compare the two filters or the source against the selected filter. **Save PNG** saves the current view, including the divider position in a comparison. For video, pause on the frame you want.
+5. Choose **Compare** to see two colour tapes, the two filters, or the source and selected filter side by side. Drag the divider directly on the preview or use **Split position**. **Save PNG** saves the current view, including its split position. For video, pause on the frame you want.
 
 On the public site, your browser reads the selected file on your device. Imported photos and videos are never uploaded. Use the **EN** and **PL** channel keys to change languages. With either key focused, press **1** for English or **2** for Polish. The miniature cassette beside the keys switches between the dark **Tape** and light **Paper** themes.
 
 ## Loop a shot and compare tapes
 
+[Open the tape comparison on the Clifford demo](https://matuzale.github.io/box-field-studio/?compare=tapes)
+
 1. Open a video. Move the playhead to the beginning of a shot and choose **Set IN**. Move to the first instant after the shot and choose **Set OUT**. You can also drag either handle under the playhead, or focus a handle and use the arrow keys to adjust it in hundredths of a second.
-2. Press **Loop** to play from IN and repeat the shot. Switch between stock or saved colour tapes as it plays. Both markers stay in place. Press **Loop** again for normal playback with the same selection.
-3. Choose **Save video**. The export window shows IN, OUT and the length. The download contains one pass of the selection with your current tape and filter. **Reset** restores full-length export. Opening another file starts a fresh range.
+2. Press **Loop**, choose **Compare**, then select **Two colour tapes**. Pick a **Left tape** and a **Right tape** from the presets, your custom draft or your saved tapes. Drag the divider across the shot as it repeats. Both sides use the same frame, filter, shape, grid and opacity. The markers stay in place when you change a tape or move the divider.
+3. **Save PNG** captures the split frame. To export the clip with one of the compared tapes, select it on the main shelf and choose **Save video**. The export window names the shelf tape and shows the range. **Reset** restores full-length export. Opening another file starts a fresh range.
 
 For cuts shorter than a tenth of a second, use the local FFmpeg edition when exact timing or a brief sound matters. Browser encoders can add several frames of padding to such a short recording.
 
@@ -42,6 +44,8 @@ Both filters sample the source on a regular square grid. Each cell carries a bri
 | **Merged cells** | Four neighbouring cells with enough coverage and similar brightness can form a **2 × 2** group. Four such regions can form a **4 × 4** group. A group draws one larger shape. Fine edges retain smaller cells. The default palette maps brightness to a colour from the reference palette. |
 
 On video, a small tolerance for existing groups and a short transition smooth the change between grouped and separate cells. Both filters use the same tape editor. A single swatch gives the shapes one colour. With two or more, consecutive swatches form a gradient from shadows to highlights. Very dark or nearly transparent samples fade toward the background even when the first custom swatch is bright.
+
+With **Merged cells**, the **Source RGB** tape also tests colour differences. Two areas with similar brightness but different hues can stay separate on its side of a tape comparison. Each side shows the result that tape produces on its own.
 
 ## Supported media and export
 

@@ -50,6 +50,14 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
     }
   }
 
+  function swatchColors(id) {
+    if (id === "auto") return state.both ? [...rgb, ...reference] : state.variant === "classic" ? rgb : reference;
+    if (id === "reference") return reference;
+    if (id === "source") return rgb;
+    if (id === "matuzale") return stockColors;
+    return entries.get(id)?.colors || state.colors;
+  }
+
   function printSavedCover(card, id) {
     // The permanent ID selects a design and its framing. Renaming the tape preserves both.
     const motifs = ["folds", "island", "eclipse", "loop"];
@@ -262,11 +270,9 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
       syncShelf(next.tapes || []);
     }
     const {palette, variant, both} = state;
-    const autoColors = both ? [...rgb, ...reference] : variant === "classic" ? rgb : reference;
-    const samples = {auto: autoColors, reference, source: rgb, matuzale: stockColors, custom: state.colors};
     for (const radio of builtin) {
       radio.checked = radio.value === palette;
-      printInks(radio.parentNode, samples[radio.value]);
+      printInks(radio.parentNode, swatchColors(radio.value));
     }
     const named = namedCards.get(palette);
     if (named) named.querySelector("input").checked = true;
@@ -405,5 +411,5 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
     bank.classList.toggle("is-playing", playing);
   }
 
-  return {update, animate, setPlaying};
+  return {update, animate, setPlaying, stripeFor: id => ribbon(swatchColors(id))};
 };

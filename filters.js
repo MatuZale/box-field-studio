@@ -384,26 +384,36 @@
     }
     return {paint, reset};
   }
-  function createRenderer() {
-    const model=createModel(), sampling=document.createElement('canvas');
+  function createSampler() {
+    const sampling=document.createElement('canvas');
     const sampler=sampling.getContext('2d',{willReadFrequently:true});
-    let out, pixels;
-    function draw(ctx,source,opts) {
-      const w=ctx.canvas.width,h=ctx.canvas.height,pitch=Math.max(2,opts.pitch||24);
+    return function sample(source,w,h,spacing) {
+      const pitch=Math.max(2,spacing||24);
       const cols=Math.ceil(w/pitch),rows=Math.ceil(h/pitch);
       if (sampling.width!==cols || sampling.height!==rows) { sampling.width=cols; sampling.height=rows; }
       sampler.clearRect(0,0,cols,rows);
       sampler.imageSmoothingEnabled=true; sampler.imageSmoothingQuality='high';
       sampler.drawImage(source,0,0,cols,rows);
-      const rgba=sampler.getImageData(0,0,cols,rows).data;
+      return {rgba:sampler.getImageData(0,0,cols,rows).data,cols,rows};
+    };
+  }
+  function createRenderer() {
+    const model=createModel();
+    let sample, out, pixels;
+    function drawSamples(ctx,{rgba,cols,rows},opts) {
+      const w=ctx.canvas.width,h=ctx.canvas.height;
       if (!out || out.width!==w || out.height!==h) { out=ctx.createImageData(w,h); pixels=new Uint32Array(out.data.buffer); }
       const stats=model.paint(pixels,w,h,rgba,cols,rows,opts);
       ctx.putImageData(out,0,0);
       return stats;
     }
-    return {draw,reset:model.reset};
+    function draw(ctx,source,opts) {
+      sample ??= createSampler();
+      return drawSamples(ctx,sample(source,ctx.canvas.width,ctx.canvas.height,opts.pitch),opts);
+    }
+    return {draw,drawSamples,reset:model.reset};
   }
-  const api={createRenderer,createModel};
+  const api={createRenderer,createModel,createSampler};
   if (typeof module==='object' && module.exports) module.exports=api;
   else root.BoxFilters=api;
 })(typeof globalThis==='object'?globalThis:this);

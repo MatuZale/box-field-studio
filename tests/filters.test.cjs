@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { createModel } = require('../filters.js');
+const { createModel, createRenderer } = require('../filters.js');
 
 const shapes = ['circle', 'diamond', 'hexagon'];
 const variants = ['classic', 'merged'];
@@ -47,6 +47,30 @@ const fingerprints = {
 test('the original square is byte-identical across palettes and changing frames', () => {
   for (const variant of variants) for (const [palette, hash] of Object.entries(fingerprints[variant])) {
     for (const shape of [undefined, 'square']) assert.equal(squareFingerprint(variant,palette,shape),hash);
+  }
+});
+
+test('two tapes can reuse one sample without sharing their merge history or output pixels', () => {
+  const width = 64, height = 64, cols = 4, rows = 4;
+  const sides = ['source', 'custom'].map(palette => ({
+    palette, renderer: createRenderer(), reference: createModel(),
+    ctx: {
+      canvas: {width, height},
+      createImageData: (w, h) => ({width:w, height:h, data:new Uint8ClampedArray(w*h*4)}),
+      putImageData(image) { this.pixels = new Uint32Array(image.data.buffer); }
+    }
+  }));
+  // The two hues have similar brightness but enough chroma contrast for
+  // Source RGB to split cells that a luminance-based tape still merges.
+  for (const [i, split] of [false, true, true, false].entries()) {
+    const rgba = grid(cols, rows, x => x < 2 || !split ? [0,131,146,255] : [230,80,0,255]);
+    const sample = {rgba, cols, rows};
+    for (const {palette, renderer, reference, ctx} of sides) {
+      const opts = {variant:'merged', shape:'hexagon', palette, colors:stock, time:i/60};
+      renderer.drawSamples(ctx, sample, opts);
+      assert.deepEqual(ctx.pixels, frame(width, height, rgba, cols, rows, opts, reference).pixels);
+    }
+    assert.notDeepEqual(sides[0].ctx.pixels, sides[1].ctx.pixels);
   }
 });
 

@@ -8,14 +8,14 @@
 <meta name="description" content="A local photo and video editor by Tomasz Młynik. Compare fixed and merging cells, choose a shape and edit a tape of 1–12 colours.">
 <title>Box Field Studio · Matuzale</title>
 <link rel="icon" type="image/svg+xml" href="assets/matuzale-rekin.svg">
-<link rel="stylesheet" href="style.css?v=6">
-<script defer src="filters.js?v=2"></script>
-<script defer src="labels.js?v=6.1"></script>
+<link rel="stylesheet" href="style.css?v=7">
+<script defer src="filters.js?v=7"></script>
+<script defer src="labels.js?v=7"></script>
 <script defer src="i18n.js?v=5"></script>
-<script defer src="tape-editor.js?v=5"></script>
+<script defer src="tape-editor.js?v=7"></script>
 <script defer src="browser-export.js?v=6.1"></script>
 <script defer src="clip-range.js?v=6"></script>
-<script defer src="studio.js?v=6.1"></script>
+<script defer src="studio.js?v=7"></script>
 </head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -143,7 +143,10 @@
 <section class="viewer" aria-labelledby="viewerTitle">
 <div class="viewer-head"><h2 id="viewerTitle"><svg><use href="#frame-icon"/></svg><span data-i18n="preview.title">Preview</span></h2><span class="monitor-meta"><i class="view-signal" aria-hidden="true"></i><span id="previewSize" class="num">—</span></span></div>
 <div class="stage" id="stage">
-<div class="picture" id="picture"><canvas id="preview" width="960" height="540" aria-label="Current preview frame" data-i18n-aria-label="preview.frame"></canvas><span id="splitLine" hidden></span><div class="split-tags" id="splitTags" hidden><span id="leftName"></span><span id="rightName"></span></div></div>
+<div class="picture" id="picture"><canvas id="preview" width="960" height="540" aria-label="Current preview frame" data-i18n-aria-label="preview.frame"></canvas><span id="splitLine" hidden></span>
+  <input id="previewSplit" type="range" min="0" max="100" step="1" value="50" aria-label="Split position" data-i18n-aria-label="view.divider" hidden>
+  <span class="split-grip" aria-hidden="true"><svg viewBox="0 0 32 20"><path d="m9 6-4 4 4 4m14-8 4 4-4 4M16 3v14"/></svg></span>
+  <div class="split-tags" id="splitTags" hidden><div class="split-side"><span id="leftName" dir="auto"></span></div><div class="split-side"><span id="rightName" dir="auto"></span></div></div></div>
 <div class="stage-note" id="stageNote">Loading the attractor…</div><div id="dragHint" hidden data-i18n="preview.drop">Drop a photo or video</div>
 </div>
 <div id="clipRange" hidden>
@@ -322,7 +325,27 @@
 </section>
 <section class="inspector-section"><h2 data-i18n="view.title">View</h2><fieldset class="segments"><legend class="sr" data-i18n="view.mode">Preview mode</legend>
 <label><input type="radio" name="view" value="source"><span data-i18n="view.source">Source</span></label><label><input type="radio" name="view" value="filter" checked><span data-i18n="view.filter">Filter</span></label><label><input type="radio" name="view" value="split"><span data-i18n="view.compare">Compare</span></label>
-</fieldset><div id="comparison" hidden><label for="pair" data-i18n="view.pair">Comparison</label><select id="pair"><option value="variants" data-i18n="view.both">Fixed cells / Merged cells</option><option value="source" data-i18n="view.selected">Source / Selected filter</option></select><div class="setting split-setting"><label for="split" data-i18n="view.divider">Split position</label><output id="splitValue" for="split">50%</output><input id="split" type="range" min="0" max="100" value="50"></div></div></section>
+</fieldset>
+<div id="comparison" hidden>
+  <label for="pair" data-i18n="view.pair">Comparison</label>
+  <select id="pair">
+    <option value="variants" data-i18n="view.both">Fixed cells / Merged cells</option>
+    <option value="source" data-i18n="view.selected">Source / Selected filter</option>
+    <option value="tapes" data-i18n="view.tapes">Two colour tapes</option>
+  </select>
+  <fieldset id="tapeComparison" hidden>
+    <legend class="sr" data-i18n="view.tapes">Two colour tapes</legend>
+    <div class="split-tape-slot">
+      <label for="leftTape" class="split-tape-side"><svg viewBox="0 0 18 14" aria-hidden="true"><rect x="1" y="1" width="16" height="12" rx="2"/><path d="M2.5 2.5H8v9H2.5z"/></svg><span data-i18n="view.leftTape">Left tape</span></label>
+      <span class="split-tape-picker"><select id="leftTape"></select><span id="leftTapeStripe" class="split-tape-stripe" aria-hidden="true"></span></span>
+    </div>
+    <div class="split-tape-slot">
+      <label for="rightTape" class="split-tape-side"><svg viewBox="0 0 18 14" aria-hidden="true"><rect x="1" y="1" width="16" height="12" rx="2"/><path d="M10 2.5h5.5v9H10z"/></svg><span data-i18n="view.rightTape">Right tape</span></label>
+      <span class="split-tape-picker"><select id="rightTape"></select><span id="rightTapeStripe" class="split-tape-stripe" aria-hidden="true"></span></span>
+    </div>
+  </fieldset>
+  <div class="setting split-setting"><label for="split" data-i18n="view.divider">Split position</label><output id="splitValue" for="split">50%</output><input id="split" type="range" min="0" max="100" value="50"></div>
+</div></section>
 </aside>
 </div>
 <p id="status" role="status" aria-live="polite" hidden></p>
@@ -335,6 +358,7 @@
     </div>
     <p id="exportRange" class="export-range"></p>
     <p id="exportSummary"></p>
+    <p id="exportTapeNote" hidden></p>
     <p id="exportMethod"></p>
     <a id="exportSetup" href="https://github.com/MatuZale/box-field-studio#run-locally" target="_blank" rel="noopener noreferrer" data-i18n="file.setup" hidden>Local setup</a>
     <div id="exportActivity" hidden><progress id="exportProgress" max="1" aria-labelledby="exportActivityText"></progress><span id="exportActivityText"></span></div>

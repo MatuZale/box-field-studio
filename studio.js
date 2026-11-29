@@ -4,13 +4,17 @@
   const { t } = StudioI18n;
   const preview = byId("preview");
   const out = preview.getContext("2d");
-  const layers = Object.fromEntries(["classic", "merged"].map(variant => {
+  const sampleSource = BoxFilters.createSampler();
+  let sampledFrame = null;
+  let pairGeometry = null;
+  const layers = Array.from({length:2}, () => {
     const canvas = document.createElement("canvas");
-    return [variant, { canvas, ctx: canvas.getContext("2d"), renderer: null, key: null }];
-  }));
+    return {canvas, ctx: canvas.getContext("2d"), renderer: null, key: null};
+  });
   const demoURL = "assets/Clifford-source-15s.mp4";
   const sharkURL = "assets/Rekin-ASCII.mp4";
-  const initialShark = new URLSearchParams(location.search).get("source") === "shark";
+  const initialParams = new URLSearchParams(location.search);
+  const initialShark = initialParams.get("source") === "shark";
   const maxSide = 1280;
   let active = null;
   let pendingImport = null;
@@ -39,11 +43,15 @@
   const stockColors = ["#F4B72E","#EE7848","#DF5172","#AB63BB","#6E9AFF"];
   const prefsKey = "matuzale.box-field.studio.1";
   const tapePrefix = "matuzale.box-field.library.1.";
+  const comparePrefix = "matuzale.box-field.compare.1.";
   const presetIds = ["auto","reference","source","matuzale","custom"];
   const presetNames = presetIds.flatMap(id => window.StudioLabels["bank." + id]);
+  const defaultPair = {leftTape:"matuzale", rightTape:"reference"};
+  const comparisonTapes = {...defaultPair};
   const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square"};
   let tapes = [];
-  let activeTape;
+  let listedTapes, listedLanguage;
+  let namedTapes = new Map();
 
   function validColors(colors) {
     return Array.isArray(colors) && colors.length >= 1 && colors.length <= 12 &&
@@ -77,6 +85,10 @@
     }
     if (["square","circle","diamond","hexagon"].includes(saved.shape)) prefs.shape = saved.shape;
     if (validColors(saved.colors)) prefs.colors = saved.colors.map(c => c.toUpperCase());
+    for (const side of Object.keys(defaultPair)) {
+      const id = localStorage.getItem(comparePrefix + side);
+      if (presetIds.includes(id) || tapes.some(tape => tape.id === id)) comparisonTapes[side] = id;
+    }
   } catch { /* The editor also works without persistent local storage. */ }
   function persist() {
     try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch { /* Optional on file URLs. */ }
@@ -139,11 +151,12 @@
     byId("themeToggle").setAttribute("aria-pressed",String(dark));
     byId("themeToggle").title = t(dark ? "switchToPaper" : "switchToTape");
   }
-  function paletteFor(variant) {
-    if (prefs.palette==="matuzale") return {palette:"custom",colors:stockColors};
-    if (activeTape) return {palette:"custom",colors:activeTape.colors};
-    if (prefs.palette==="custom") return {palette:"custom",colors:prefs.colors};
-    return {palette:prefs.palette==="auto" ? (variant==="classic"?"source":"reference") : prefs.palette};
+  function paletteFor(variant, id = prefs.palette) {
+    if (id === "matuzale") return {palette:"custom", colors:stockColors};
+    if (id === "custom") return {palette:"custom", colors:prefs.colors};
+    const named = namedTapes.get(id);
+    if (named) return {palette:"custom", colors:named.colors};
+    return {palette:id === "auto" ? (variant === "classic" ? "source" : "reference") : id};
   }
   const tapeEditor = window.createTapeEditor({
     stockColors, onChange: usePalette,
@@ -151,6 +164,30 @@
     onRename: (id, name) => changeLibrary("rename", id, name),
     onDelete: id => changeLibrary("delete", id)
   });
+  function tapeName(id) {
+    return namedTapes.get(id)?.name ?? t("bank." + id);
+  }
+  function syncTapeSelectors(visible) {
+    if (listedTapes !== tapes || listedLanguage !== StudioI18n.language) {
+      namedTapes = new Map(tapes.map(tape => [tape.id, tape]));
+      const ids = [...presetIds.filter(id => id !== "custom"), ...namedTapes.keys(), "custom"];
+      for (const side of Object.keys(defaultPair)) {
+        if (!ids.includes(comparisonTapes[side])) comparisonTapes[side] = defaultPair[side];
+        byId(side).replaceChildren(...ids.map(id => new Option(tapeName(id), id)));
+      }
+      listedTapes = tapes;
+      listedLanguage = StudioI18n.language;
+    }
+    byId("tapeComparison").hidden = !visible;
+    if (!visible) return;
+    for (const side of Object.keys(defaultPair)) {
+      const selector = byId(side);
+      const id = comparisonTapes[side];
+      selector.value = id;
+      selector.title = tapeName(id);
+      byId(side + "Stripe").style.background = tapeEditor.stripeFor(id);
+    }
+  }
   function usePalette(next, colors) {
     const tapeChanged = next !== prefs.palette;
     prefs.palette = next;
@@ -199,7 +236,8 @@
     return el instanceof HTMLVideoElement ? [el.videoWidth, el.videoHeight] : [el.naturalWidth, el.naturalHeight];
   }
   function resetLayers() {
-    for (const layer of Object.values(layers)) {
+    sampledFrame = null;
+    for (const layer of layers) {
       layer.renderer?.reset();
       layer.key = null;
     }
@@ -215,36 +253,33 @@
   const sizeObserver = new ResizeObserver(fitPicture);
   sizeObserver.observe(byId("stage"));
 
-  function renderLayer(variant) {
-    const layer = layers[variant];
+  function frameForFilter() {
     const pitch = Math.max(4, byId("pitch").valueAsNumber * Math.max(preview.width, preview.height) / 1920);
+    if (sampledFrame?.version !== frameVersion || sampledFrame.pitch !== pitch) {
+      sampledFrame = {version:frameVersion, pitch, time:active.video ? active.element.currentTime : 0,
+        samples:sampleSource(active.element, preview.width, preview.height, pitch)};
+    }
+    return sampledFrame;
+  }
+  function renderLayer(variant, color, layer = layers[variant === "classic" ? 0 : 1]) {
+    const frame = frameForFilter();
     const lumaKey = byId("lumaKey").checked ? 0.08 : null;
-    const color = paletteFor(variant);
-    const key = [sourceNumber, frameVersion, pitch, lumaKey, prefs.shape, color.palette, ...(color.colors || [])].join("|");
+    const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, color.palette, ...(color.colors || [])].join("|");
     if (layer.key !== key) {
       layer.renderer ??= BoxFilters.createRenderer();
-      layer.renderer.draw(layer.ctx, active.element, {
-        variant, shape: prefs.shape, pitch, lumaKey, ...color, time: active.video ? active.element.currentTime : 0
-      });
+      layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, pitch:frame.pitch, lumaKey, ...color, time:frame.time});
       layer.key = key;
     }
     return layer.canvas;
   }
-  function drawSide(variant, from, to) {
+  function drawPart(canvas, from, to) {
     if (from === to) return;
-    const w = preview.width;
-    const h = preview.height;
     out.save();
     try {
       out.beginPath();
-      out.rect(from, 0, to - from, h);
+      out.rect(from, 0, to - from, preview.height);
       out.clip();
-      out.drawImage(active.element, 0, 0, w, h);
-      const opacity = byId("opacity").valueAsNumber / 100;
-      if (variant && opacity > 0) {
-        out.globalAlpha = opacity;
-        out.drawImage(renderLayer(variant), 0, 0, w, h);
-      }
+      out.drawImage(canvas, 0, 0);
     } finally { out.restore(); }
   }
   function draw() {
@@ -252,14 +287,35 @@
     const view = selected("view");
     const variant = selected("variant");
     const pair = byId("pair").value;
-    out.clearRect(0, 0, preview.width, preview.height);
-    if (view === "split") {
-      const pos = Math.round(preview.width * byId("split").valueAsNumber / 100);
-      drawSide(pair === "variants" ? "classic" : null, 0, pos);
-      drawSide(pair === "variants" ? "merged" : variant, pos, preview.width);
-    } else {
-      drawSide(view === "source" ? null : variant, 0, preview.width);
-    }
+    const w = preview.width, h = preview.height;
+    out.clearRect(0, 0, w, h);
+    out.drawImage(active.element, 0, 0, w, h);
+    const opacity = byId("opacity").valueAsNumber / 100;
+    if (view === "source" || !opacity) return;
+    out.save();
+    out.globalAlpha = opacity;
+    try {
+      const pos = Math.round(w * byId("split").valueAsNumber / 100);
+      if (view === "split" && pair === "tapes") {
+        const left = paletteFor(variant, comparisonTapes.leftTape), right = paletteFor(variant, comparisonTapes.rightTape);
+        // Source RGB also uses chroma to decide which cells merge. Restart the
+        // two histories together when the rules change, then advance both even
+        // when the divider hides one of the tapes.
+        const geometry = [variant, left.palette === "source", right.palette === "source"].join("/");
+        if (geometry !== pairGeometry) resetLayers();
+        pairGeometry = geometry;
+        drawPart(renderLayer(variant, left, layers[0]), 0, pos);
+        drawPart(renderLayer(variant, right, layers[1]), pos, w);
+      } else {
+        if (pairGeometry !== null) { resetLayers(); pairGeometry = null; }
+        if (view !== "split") out.drawImage(renderLayer(variant, paletteFor(variant)), 0, 0);
+        else {
+          if (pos > 0 && pair === "variants") drawPart(renderLayer("classic", paletteFor("classic")), 0, pos);
+          const right = pair === "variants" ? "merged" : variant;
+          if (pos < w) drawPart(renderLayer(right, paletteFor(right)), pos, w);
+        }
+      }
+    } finally { out.restore(); }
   }
   function paint() {
     paintRequest = 0;
@@ -277,30 +333,41 @@
   function invalidate() {
     if (!paintRequest) paintRequest = requestAnimationFrame(paint);
   }
+  function syncDivider() {
+    const split = byId("split");
+    const percent = split.value + "%";
+    byId("previewSplit").value = split.value;
+    byId("picture").style.setProperty("--split", percent);
+    byId("splitValue").value = percent;
+    byId("leftName").hidden = split.valueAsNumber === 0;
+    byId("rightName").hidden = split.valueAsNumber === 100;
+    setTrack(split);
+  }
   function syncUI() {
     const variant = selected("variant");
     const compare = selected("view") === "split";
     const pair = byId("pair").value;
     const both = compare && pair === "variants";
-    activeTape = tapes.find(tape => tape.id === prefs.palette);
+    const tapePair = compare && pair === "tapes";
     tapeEditor.update({palette: prefs.palette, colors: prefs.colors, variant, both, tapes});
+    syncTapeSelectors(tapePair);
     byId("keySetting").hidden = !both && variant !== "classic";
     byId("comparison").hidden = !compare;
     byId("splitLine").hidden = !compare || !active;
     byId("splitTags").hidden = !compare || !active;
-    byId("picture").style.setProperty("--split", byId("split").value + "%");
-    byId("leftName").textContent = t(pair === "variants" ? "fixedCells" : "rawSource");
-    byId("rightName").textContent = t(pair === "variants" || variant === "merged" ? "mergedCells" : "fixedCells");
+    byId("previewSplit").hidden = !compare || !active;
+    byId("leftName").textContent = tapePair ? tapeName(comparisonTapes.leftTape) : t(pair === "variants" ? "fixedCells" : "rawSource");
+    byId("rightName").textContent = tapePair ? tapeName(comparisonTapes.rightTape) : t(pair === "variants" || variant === "merged" ? "mergedCells" : "fixedCells");
     byId("pitchValue").value = byId("pitch").value + " px";
     byId("opacityValue").value = byId("opacity").value + "%";
-    byId("splitValue").value = byId("split").value + "%";
+    syncDivider();
     byId("saveFrame").disabled = !active;
     byId("saveFilm").disabled = !active?.video || !!exportJob || !!pendingImport;
     byId("saveFilm").title = t(active?.video ? "exportTip" : "export.sourceNeeded");
     const formats = availableFormats();
     byId("availableFormats").textContent = formats.length
       ? t("formats.outputList", {formats: formats.join(", ").toUpperCase()}) : t("formats.stillsOnly");
-    for (const id of ["pitch", "opacity", "split", "seek"]) setTrack(byId(id));
+    for (const id of ["pitch", "opacity", "seek"]) setTrack(byId(id));
     invalidate();
   }
   function timeline() {
@@ -376,7 +443,7 @@
     const scale = Math.min(1, maxSide / Math.max(w,h));
     preview.width = Math.max(1, Math.round(w * scale));
     preview.height = Math.max(1, Math.round(h * scale));
-    for (const layer of Object.values(layers)) {
+    for (const layer of layers) {
       layer.canvas.width = preview.width;
       layer.canvas.height = preview.height;
     }
@@ -631,6 +698,9 @@
     resolution.disabled = byId("startExport").disabled = !canExport || !!exportJob;
     byId("exportSource").textContent = byId("fileName").textContent + " · " + clock(active.element.duration);
     byId("exportRange").textContent = clipRange.exportLabel();
+    const tapeComparison = selected("view") === "split" && byId("pair").value === "tapes";
+    byId("exportTapeNote").hidden = !tapeComparison;
+    byId("exportTapeNote").textContent = tapeComparison ? t("export.activeTape", {tape:tapeName(prefs.palette)}) : "";
     byId("exportSummary").hidden = !canExport;
     byId("exportSummary").textContent = t("export.summary", {
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
@@ -785,7 +855,21 @@
     clipRange.seek(t);
     timeline();
   });
-  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="view"],#pair,#lumaKey,#pitch,#opacity,#split')) {
+  for (const side of Object.keys(defaultPair)) {
+    byId(side).addEventListener("change", event => {
+      comparisonTapes[side] = event.target.value;
+      try { localStorage.setItem(comparePrefix + side, event.target.value); } catch { /* Optional preference. */ }
+      syncUI();
+    });
+  }
+  for (const id of ["split", "previewSplit"]) {
+    byId(id).addEventListener("input", event => {
+      byId("split").value = event.target.value;
+      syncDivider();
+      invalidate();
+    });
+  }
+  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="view"],#pair,#lumaKey,#pitch,#opacity')) {
     input.addEventListener("input",() => {
       if (input.name === "shape" && input.checked) {
         prefs.shape = input.value;
@@ -819,12 +903,11 @@
     else { frameVersion++; invalidate(); timeline(); schedulePlaybackFrames(active.element); }
   });
 
-  if (initialShark) {
+  if (initialShark || initialParams.get("compare") === "tapes") {
     document.querySelector('input[name="view"][value="split"]').checked = true;
-    byId("pair").value = "source";
-    byId("pitch").value = "14";
-
+    byId("pair").value = initialParams.get("compare") === "tapes" ? "tapes" : "source";
   }
+  if (initialShark) byId("pitch").value = "14";
   document.addEventListener("studio:language", () => {
     applyTheme();
     showSourceInfo();
