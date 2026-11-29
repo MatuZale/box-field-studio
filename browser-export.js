@@ -3,7 +3,8 @@
 window.BrowserVideoExport = (() => {
   const mimeTypes = {
     mp4: ['video/mp4', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1,opus'],
-    webm: ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
+    // VP9 carries the full-range canvas signal through to desktop video decoders.
+    webm: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
   };
   const AudioEngine = window.AudioContext || window.webkitAudioContext;
   const words = {

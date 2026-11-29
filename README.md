@@ -20,7 +20,7 @@ Open **Colour lab** at the top of the settings pane. Start with **Source RGB** t
 
 The filter samples the adjusted colours before it assigns numbers, merges cells or maps them to a tape. With a custom tape, its swatches stay the colours you chose. The adjustments change where those colours appear. Both sides of a two-tape comparison use the same grade, and **Source** shows the original. Toggle **Apply grading** to compare the result on a paused frame or an IN/OUT loop. Your settings stay in this browser until you change or reset them.
 
-The same controls apply to **Save PNG** and **Save video**, including a marked clip. [Open the Colour lab on the demo](https://matuzale.github.io/box-field-studio/#gradePanel)
+The same controls apply to **Save PNG** and **Save video**, including a marked clip. For WebM, Studio requests VP9 first to preserve the tonal range in desktop video editors. It can also use VP8 on browsers that need it. [Open the Colour lab on the demo](https://matuzale.github.io/box-field-studio/#gradePanel)
 
 ## Loop a shot and compare tapes
 
