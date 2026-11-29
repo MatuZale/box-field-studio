@@ -191,6 +191,27 @@ test('a transparent or black custom sample keeps the original background for eve
   }
 });
 
+test('merged tapes leave near-black video backgrounds empty and retain small saturated details', () => {
+  for (const palette of ['reference', 'source', 'custom']) for (const shape of ['square', ...shapes]) {
+    const opts = {variant:'merged', shape, palette, colors:['#FFF080'], numberMode:'always'};
+    const render = rgba => frame(48, 48, Uint8Array.from(rgba), 1, 1, opts).pixels;
+    const empty = render([0,0,0,0]);
+    for (const rgb of [[9,10,20], [11,12,24], [13,13,13]]) {
+      assert.deepEqual(render([...rgb,255]), empty, palette + '/' + shape);
+    }
+    assert.notDeepEqual(render([4,5,160,255]), empty);
+  }
+});
+
+test('merged reference ink fades in across the shadow transition', () => {
+  const model = createModel();
+  const center = gray => frame(32, 32, [gray,gray,gray,255], 1, 1,
+    {variant:'merged', palette:'reference', numberMode:'off'}, model).pixels[16*32+16] & 255;
+  const reds = [14,16,18,20,22].map(center);
+  assert.equal(reds[0], background & 255);
+  assert.ok(reds.slice(1).every((value, i) => value > reds[i]));
+});
+
 test('partial source alpha gradually increases the visible tinted footprint', () => {
   for (const shape of shapes) for (const variant of variants) {
     const options = {variant,shape,palette:'custom',colors:['#FFF080']};

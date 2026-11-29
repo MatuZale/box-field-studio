@@ -353,12 +353,14 @@
         const level=levels[depth], i=y*level.w+x, j=i*4, n=1<<depth;
         const cover=level.least[i];
         const span = unit*n*(classic ? .936 : .884)*Math.sqrt(cover);
-        // A bright first custom stop must not amplify shadows or a trace of alpha.
-        // Keep saturated dark colours (e.g. blue) when a channel carries a real signal.
-        if (custom) {
+        if (!classic || custom) {
           const r=level.channels[j], g=level.channels[j+1], b=level.channels[j+2];
+          // Keep saturated details such as blue strokes even at low luminance.
           const signal=Math.max(.2126*r+.7152*g+.0722*b, .32*Math.max(r,g,b))/255;
-          alpha*=Math.min(smooth(cover/.62), smooth(signal/.22));
+          // Near-black video backgrounds can leave a trace of coverage in every
+          // cell. Fade the ink before drawing either the shape or its number.
+          if (!classic) alpha*=smooth((signal - 14/255) / (8/255));
+          if (custom) alpha*=Math.min(smooth(cover/.62), smooth(signal/.22));
         }
         if (alpha<.005 || span<.45) return;
         if (alpha*groupMix>.5) stats[depth===2?'quad':depth===1?'double':'single']++;
