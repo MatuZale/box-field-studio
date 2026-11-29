@@ -604,6 +604,12 @@
     } catch { /* Native imports work without a local server. */ }
     finally {syncUI();}
   })();
+  apiReady.then(() => {
+    if (token) return;
+    const notice = byId("mediaPrivacy");
+    notice.dataset.i18n = "guide.browserPrivacy";
+    notice.textContent = t(notice.dataset.i18n);
+  });
   async function errorMessage(response, otherwise) {
     if (!response.headers.get("content-type")?.includes("application/json")) return otherwise;
     try {
