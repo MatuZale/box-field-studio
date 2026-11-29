@@ -31,6 +31,7 @@ DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin
 # Serve only the files used by the editor. Inputs and generated media live outside this tree.
 PUBLIC_FILES = (
     'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js', 'browser-export.js',
+    'clip-range.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -86,6 +87,9 @@ ERROR_TEXT = {
     'video_size': (
         'Choose source, half, 1920, 1280 or 854 for the video size.',
         'Wybierz rozmiar wideo: źródłowy, połowa, 1920, 1280 lub 854.'),
+    'video_trim': (
+        'Choose an IN point before OUT, within the duration of the video.',
+        'Wybierz punkt IN przed OUT, w granicach czasu trwania filmu.'),
     'video_encoder': (
         'This FFmpeg installation cannot encode video and audio in {format}. Choose another format.',
         'Ta instalacja FFmpeg nie może zakodować obrazu i dźwięku w formacie {format}. Wybierz inny format.'),
@@ -248,6 +252,7 @@ class Media:
     video_index: int
     source_width: int
     source_height: int
+    video_offset_us: int = 0
 
 
 def video_dimensions(width, height, size):
@@ -265,8 +270,8 @@ def video_dimensions(width, height, size):
 def probe(path, size='source'):
     with path.open('rb') as f:
         cmd = [executable('ffprobe'), '-v', 'error', '-show_entries',
-               'stream=index,codec_type,width,height,avg_frame_rate,r_frame_rate,sample_aspect_ratio,duration,nb_frames:'
-               'stream_disposition=attached_pic:stream_side_data=rotation:format=format_name,duration:format_tags=major_brand',
+               'stream=index,codec_type,width,height,avg_frame_rate,r_frame_rate,sample_aspect_ratio,duration,start_time,nb_frames:'
+               'stream_disposition=attached_pic:stream_side_data=rotation:format=format_name,duration,start_time:format_tags=major_brand',
                '-of', 'json', *input_args(f.fileno())]
         try:
             result = subprocess.run(cmd, capture_output=True, pass_fds=(f.fileno(),), timeout=25)
@@ -324,7 +329,13 @@ def probe(path, size='source'):
         width, height = max(1, round(width * scale)), max(1, round(height * scale))
     else:
         width, height = video_dimensions(source_width, source_height, size)
-    return Media(width, height, rate, still, duration, stream['index'], source_width, source_height)
+    # Without -copyts FFmpeg subtracts the container start time from both tracks.
+    # IN/OUT are relative to the first displayed video frame.
+    try:
+        video_offset_us = round((float(stream['start_time']) - float(fmt['start_time'])) * 1_000_000)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        video_offset_us = 0
+    return Media(width, height, rate, still, duration, stream['index'], source_width, source_height, video_offset_us)
 
 
 def number(text, low, high, name):
@@ -337,8 +348,55 @@ def number(text, low, high, name):
     return x
 
 
-def source_filter(m):
-    return (f'setpts=PTS-STARTPTS,fps={m.rate}:start_time=0:eof_action=pass,' if not m.still else '') + f'scale={m.width}:{m.height}:flags=lanczos,setsar=1'
+@dataclass(frozen=True)
+class ClipRange:
+    start_us: int
+    end_us: int
+
+    @property
+    def duration_us(self):
+        return self.end_us - self.start_us
+
+
+def clip_range(params, m, duration):
+    if 'start' not in params and 'end' not in params:
+        return None
+    try:
+        start = float(params.get('start', 0))
+        end = float(params.get('end', duration))
+        if m.still or not 0 <= start < end <= duration:
+            raise ValueError
+        start_us, end_us = round(start * 1_000_000), round(end * 1_000_000)
+        if start_us == end_us:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise StudioError('video_trim', 400) from None
+    return ClipRange(start_us, end_us)
+
+
+def trim_filters(clip, rate):
+    # Sample the picture visible at IN, then keep the source frame grid up to OUT.
+    # The clock must represent NTSC frame boundaries without rounding them up
+    # to the next frame. FFmpeg time bases use signed 32-bit denominators.
+    clock = math.lcm(1_000_000, rate.numerator)
+    if clock > 2_147_483_647:
+        clock = rate.numerator * max(1, 1_000_000 // rate.numerator)
+    first = math.floor(Fraction(clip.start_us, 1_000_000) * rate)
+    stop = math.ceil(Fraction(clip.end_us, 1_000_000) * rate)
+    grid_start = int(first * clock / rate)
+    start = round(Fraction(clip.start_us * clock, 1_000_000))
+    shift = fr'if(lte(PTS-STARTPTS\,{start})\,{start}\,{grid_start})'
+    source = (f'settb=1/{clock},setpts=PTS-STARTPTS-{shift},'
+              f'fps={rate}:start_time=0:round=up:eof_action=pass,trim=end_frame={stop-first}')
+
+    # Raw RGBA between FFmpeg and Node has no timestamps. After encoding, put
+    # the first and last partial frames back on the original presentation clock.
+    phase = f'round({start-grid_start}/{clock}/TB)'
+    pts = fr'max(0\,PTS-{phase})'
+    first_duration = fr'DURATION-if(eq(N\,0)\,{phase}\,0)'
+    remaining = f'round({clip.duration_us}/1000000/TB)-{pts}'
+    packets = fr'setts=pts={pts}:dts={pts}:duration=max(1\,min({first_duration}\,{remaining}))'
+    return source, packets
 
 
 def save_args(m, out):
@@ -378,6 +436,29 @@ def watch(processes, out, connected):
         raise StudioError('output_size', 413)
 
 
+def measure_duration(path, folder, m, connected):
+    # Live Matroska files can omit all duration metadata. Measure their video
+    # clock once, stopping at the same 15-minute limit used for other uploads.
+    progress = folder / 'duration.txt'
+    with path.open('rb') as source, progress.open('wb') as log:
+        cmd = [executable('ffmpeg'), '-nostdin', '-loglevel', 'error', '-filter_threads', '2',
+               *input_args(source.fileno()), '-map', f'0:{m.video_index}', '-an',
+               '-vf', f'setpts=PTS-STARTPTS,fps={m.rate}:start_time=0:eof_action=pass',
+               '-t', str(MAX_SECONDS + 1), '-progress', 'pipe:1', '-nostats', '-f', 'null', '-']
+        proc = subprocess.Popen(cmd, pass_fds=(source.fileno(),), stdout=log, stderr=subprocess.DEVNULL, cwd=folder)
+        try:
+            watch([proc], progress, connected)
+        finally:
+            stop_processes([proc])
+    values = re.findall(rb'^out_time_us=(\d+)$', progress.read_bytes(), re.MULTILINE)
+    if not values:
+        raise StudioError('processing')
+    duration = int(values[-1]) / 1_000_000
+    if duration > MAX_SECONDS:
+        raise StudioError('duration', 413)
+    return duration
+
+
 def process(path, folder, params, render, connected, media=None):
     variant = params.get('variant', 'merged')
     shape = params.get('shape', 'square')
@@ -397,6 +478,18 @@ def process(path, folder, params, render, connected, media=None):
         if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
     m = media or probe(path, size)
+    clip = None
+    if render and ('start' in params or 'end' in params):
+        duration = m.duration
+        if not duration and not m.still:
+            duration = measure_duration(path, folder, m, connected)
+        clip = clip_range(params, m, duration)
+    timing = ''
+    if not m.still:
+        timing = f'setpts=PTS-STARTPTS,fps={m.rate}:start_time=0:eof_action=pass'
+    if clip:
+        timing, packet_filter = trim_filters(clip, m.rate)
+    source_filter = (timing + ',' if timing else '') + f'scale={m.width}:{m.height}:flags=lanczos,setsar=1'
     out = folder / ('wynik.png' if m.still else 'wynik.' + file_format)
     opacity = number(params.get('opacity', '1'), 0, 1, 'opacity') if render else 0.
     ffmpeg = executable('ffmpeg')
@@ -426,7 +519,7 @@ def process(path, folder, params, render, connected, media=None):
         in_pipe = None
         if not render or opacity == 0:
             cmd = [*ff, *source_args]
-            cmd += ['-vf', source_filter(m)]
+            cmd += ['-vf', source_filter]
             video, audio_input = f'0:{m.video_index}', 0
         else:
             canonical_pitch = number(params.get('pitch','24'), 3, 192, 'pitch')
@@ -437,7 +530,7 @@ def process(path, folder, params, render, connected, media=None):
             else:
                 threshold = 'off'
             cols, rows = math.ceil(m.width/pitch), math.ceil(m.height/pitch)
-            grid = source_filter(m) + f',scale={cols}:{rows}:flags=area,format=rgba'
+            grid = source_filter + f',scale={cols}:{rows}:flags=area,format=rgba'
             dec = start([*ff, *source_args, '-map', f'0:{m.video_index}', '-vf', grid, '-an',
                          '-frames:v', '1' if m.still else str(math.ceil(MAX_SECONDS*float(m.rate))+1),
                          '-f','rawvideo','-pix_fmt','rgba','-threads','1','pipe:1'],
@@ -457,7 +550,7 @@ def process(path, folder, params, render, connected, media=None):
                 second_args, fds = source()
                 cmd += second_args
             if opacity < 1:
-                blend = (f'[1:{m.video_index}]{source_filter(m)},format=gbrap[original];'
+                blend = (f'[1:{m.video_index}]{source_filter},format=gbrap[original];'
                          f'[0:v]format=gbrap[effect];[effect][original]blend=all_mode=normal:'
                          f'all_opacity={opacity}:shortest=1[base]')
                 cmd += ['-filter_complex', blend]
@@ -465,6 +558,15 @@ def process(path, folder, params, render, connected, media=None):
         cmd += ['-map',video]
         if not m.still:
             cmd += ['-map',f'{audio_input}:a:0?']
+        if clip:
+            audio_start = clip.start_us + m.video_offset_us
+            audio_end = clip.end_us + m.video_offset_us
+            cmd += ['-af', f'atrim=start={audio_start}us:end={audio_end}us,'
+                           f'asetpts=PTS-({audio_start}/1000000)/TB,aresample=first_pts=0']
+            cmd += ['-bf', '0', '-fps_mode:v', 'passthrough', '-enc_time_base:v', '1:1000000',
+                    '-bsf:v', packet_filter]
+            if file_format == 'webm' and clip.duration_us < 20_000:
+                cmd += ['-frame_duration', '5']
         start([*cmd, *save_args(m,out)], stdin=in_pipe, pass_fds=fds)
         if in_pipe is not None:
             in_pipe.close()
@@ -568,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == '/api-info':
             return self.message(200, {'token': self.server.token, 'apiVersion': 2,
-                                      'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES})
+                                      'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES, 'videoTrim': True})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])

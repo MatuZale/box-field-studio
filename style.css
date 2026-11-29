@@ -592,6 +592,183 @@ button:disabled {
   --track: #56515f;
 }
 
+#clipRange {
+  --in-pos: 0%;
+  --out-pos: 100%;
+  --head-pos: 0%;
+  --cue-in: #ffd27a;
+  --cue-out: #a7bfff;
+}
+:root[data-theme="paper"] #clipRange {
+  --cue-in: #814209;
+  --cue-out: #39589c;
+}
+#clipRange .transport { border-radius: 0; }
+.clip-editor {
+  border: 1px solid var(--frame);
+  border-top: 0;
+  border-radius: 0 0 7px 7px;
+  padding: 10px 13px 12px;
+  background: var(--surface);
+}
+.clip-heading, .clip-tools, .cue-keys, .range-actions {
+  display: flex;
+  align-items: center;
+}
+.clip-heading, .clip-tools {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.clip-heading h3 {
+  margin: 0;
+  color: var(--ink);
+  font: 600 14px var(--sans);
+}
+.clip-duration {
+  display: inline-flex;
+  gap: 7px;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 12px;
+}
+.clip-duration b, .cue-key b {
+  font: 600 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.clip-duration b { color: var(--ink); }
+.marker-rail {
+  position: relative;
+  height: 52px;
+  margin: 3px 0 5px;
+  border-radius: 3px;
+}
+.marker-spine {
+  position: absolute;
+  inset: calc(50% - 3px) 16px auto;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--recess);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  pointer-events: none;
+}
+.marker-spine::before {
+  content: "";
+  position: absolute;
+  inset: 1px calc(100% - var(--out-pos)) 1px var(--in-pos);
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--amber), var(--orange) 35%, var(--violet) 70%, var(--blue));
+}
+.marker-spine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: repeating-linear-gradient(to right, transparent 0 calc(10% - 1px), var(--recess) calc(10% - 1px) 10%);
+}
+.marker-head {
+  position: absolute;
+  z-index: 1;
+  left: var(--head-pos);
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--surface);
+}
+/* Separate native hit lanes share one scale, including when the handles meet. */
+.marker-rail input[type="range"] {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 50%;
+  border-radius: 3px;
+  touch-action: pan-y;
+  cursor: ew-resize;
+}
+#inMarker {
+  top: 0;
+  --tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='22' viewBox='0 0 32 22'%3E%3Cpath fill='%23ffd27a' stroke='%23000000' stroke-opacity='.4' d='M3 .5h26q2 0 2 2v12q0 2-2 2h-8l-5 5-5-5H3q-2 0-2-2v-12q0-2 2-2Z'/%3E%3Cpath fill='none' stroke='%23302724' stroke-width='1.6' d='M10 5h4m-2 0v7m-2 0h4m3 1V5l5 7V4'/%3E%3C/svg%3E");
+  --anchor: bottom;
+}
+#outMarker {
+  bottom: 0;
+  --tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='22' viewBox='0 0 32 22'%3E%3Cpath fill='%23a7bfff' stroke='%23000000' stroke-opacity='.4' d='m16 .5 5 5h8q2 0 2 2v12q0 2-2 2H3q-2 0-2-2v-12q0-2 2-2h8Z'/%3E%3Cpath fill='none' stroke='%23272b38' stroke-width='1.55' d='M6.5 11q0-1 1-1h2q1 0 1 1v5q0 1-1 1h-2q-1 0-1-1Zm7-1v5q0 2 2 2h.5q2 0 2-2v-5m2.5 0h6m-3 0v7'/%3E%3C/svg%3E");
+  --anchor: top;
+}
+.marker-rail input[type="range"]::-webkit-slider-runnable-track { height: 100%; border-radius: 0; background: transparent; }
+.marker-rail input[type="range"]::-moz-range-track { height: 100%; border-radius: 0; background: transparent; }
+.marker-rail input[type="range"]::-webkit-slider-thumb {
+  width: 32px; height: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none;
+  background: var(--tag) center var(--anchor) / 32px 22px no-repeat;
+}
+.marker-rail input[type="range"]::-moz-range-thumb {
+  width: 32px; height: 26px; border: 0; border-radius: 0; box-shadow: none;
+  background: var(--tag) center var(--anchor) / 32px 22px no-repeat;
+}
+.cue-keys, .range-actions { gap: 6px; }
+.clip-tools button {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 36px;
+  padding: 5px 9px;
+  border: 1px solid var(--retro-key-edge);
+  border-radius: 4px;
+  background: var(--retro-key);
+  box-shadow: 0 1px 0 var(--retro-key-drop);
+  color: var(--ink);
+  font: 600 12px var(--sans);
+}
+.clip-tools .cue-key { align-items: baseline; }
+#setIn b { color: var(--cue-in); }
+#setOut b { color: var(--cue-out); }
+.range-actions svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#loopRange[aria-pressed="true"] {
+  color: var(--retro-lit);
+  border-color: var(--retro-lit-edge);
+  background: var(--retro-lit-key);
+  box-shadow: inset 0 0 0 1px var(--retro-lit-edge);
+}
+@media (hover:hover) {
+  .clip-tools button:enabled:hover { border-color: var(--retro-lit-edge); }
+}
+@media (max-width: 570px) {
+  .clip-editor { padding: 9px 9px 11px; }
+  .clip-tools { gap: 7px; }
+  .cue-keys { width: 100%; }
+  .cue-keys button { flex: 1 1 0; min-width: 0; }
+  .clip-tools button { min-height: 40px; }
+  .range-actions { margin-left: auto; }
+}
+@media (max-width: 375px) {
+  .clip-tools .cue-key { flex-direction: column; align-items: center; gap: 2px; }
+}
+@media (pointer: coarse) {
+  #clipRange .transport button { width: 44px; height: 44px; }
+  #clipRange .transport #seek { height: 44px; }
+  .marker-rail { height: 64px; }
+  .clip-tools button { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .marker-spine { border: 1px solid CanvasText; }
+  .marker-spine::before { background: Highlight; }
+  .marker-rail input[type="range"]::-webkit-slider-thumb { forced-color-adjust: none; }
+  .marker-rail input[type="range"]::-moz-range-thumb { forced-color-adjust: none; }
+}
 .play-glyph {
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
@@ -712,6 +889,7 @@ button:disabled {
 }
 .export-fields label span { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 600; }
 .export-fields select { min-height: 42px; padding-inline: 8px; }
+.export-range { margin-bottom: 7px; color: var(--ink); font: 600 12px/1.5 var(--mono); }
 #exportSummary, #exportMethod, #exportSetup { font-size: 13px; line-height: 1.5; }
 #exportMethod { margin-block: 7px; color: var(--muted); }
 #exportActivity { display: flex; align-items: center; gap: 10px; margin-block: 16px; }

@@ -10,6 +10,7 @@ window.BrowserVideoExport = (() => {
     unsupported: ['This browser cannot record the selected video format.', 'Ta przeglądarka nie potrafi zapisać wybranego formatu filmu.'],
     input: ['The browser could not play this video from the beginning.', 'Przeglądarka nie mogła odtworzyć tego filmu od początku.'],
     timeline: ['The file needs a video track with a known duration.', 'Plik musi mieć ścieżkę wideo o znanym czasie trwania.'],
+    range: ['IN must be before OUT and within the video.', 'Punkt IN musi poprzedzać OUT i mieścić się w filmie.'],
     hidden: ['Export cancelled when the tab left the foreground. Keep Studio visible while recording.', 'Zapis anulowano po ukryciu karty. Podczas nagrywania pozostaw Studio na ekranie.'],
     stalled: ['The video or encoder stopped responding. Run the export again.', 'Film lub enkoder przestał odpowiadać. Uruchom zapis ponownie.'],
     recording: ['The browser could not finish this recording. Try another available format or the local Studio.', 'Przeglądarka nie ukończyła nagrania. Spróbuj innego dostępnego formatu lub lokalnego Studia.']
@@ -48,6 +49,22 @@ window.BrowserVideoExport = (() => {
     return true;
   }
 
+  async function decodedRangeAudio(audio,url,duration,signal) {
+    // A scheduled buffer can play even a sub-frame cut, which may be shorter
+    // than the live decoder's audio latency. Keep larger sources streaming.
+    const budget=48*1024*1024;
+    if (duration*audio.sampleRate*2*4>budget) return null;
+    try {
+      const response=await fetch(url,{signal});
+      const size=Number(response.headers.get('Content-Length'));
+      if (!response.ok || !size || size>budget) {
+        await response.body?.cancel();
+        return null;
+      }
+      return await audio.decodeAudioData(await response.arrayBuffer());
+    } catch { signal.throwIfAborted(); return null; }
+  }
+
   // MediaRecorder may write WebM without a duration. WebKit's live header
   // explicitly stores the default one-millisecond TimestampScale in seven bytes.
   // A float32 Duration element fits those exact bytes. Using the implicit default
@@ -81,11 +98,14 @@ window.BrowserVideoExport = (() => {
     return new Blob([blob.slice(0,scaleOffset),duration,blob.slice(scaleOffset+7)],{type:blob.type});
   }
 
-  async function render({sourceUrl,width,height,variant,shape,palette,colors,pitch,lumaKey,opacity,format,signal,onProgress}) {
+  async function render({sourceUrl,width,height,variant,shape,palette,colors,pitch,lumaKey,opacity,format,startTime,endTime,signal,onProgress}) {
     signal?.throwIfAborted();
     if (!formats().includes(format)) throw problem('unsupported');
     if (document.hidden) throw problem('hidden');
     if (![width,height].every(n=>Number.isSafeInteger(n) && n>0)) throw problem('timeline');
+    const start=startTime??0;
+    if (!Number.isFinite(start) || start<0 ||
+        (endTime!=null && (!Number.isFinite(endTime) || endTime<=start))) throw problem('range');
     const options={variant,shape,palette,colors:colors && [...colors], lumaKey,
       pitch:Math.max(4,pitch*Math.max(width,height)/1920)};
     const mix=Math.min(1,Math.max(0,opacity));
@@ -105,21 +125,52 @@ window.BrowserVideoExport = (() => {
     const video=document.createElement('video');
     video.playsInline=true;
     video.preload='auto';
-    let audio, audioSource, audioOutput, stream, recorder, raf;
+    let audio, audioSource, audioOutput, audioGate, sliceSource, boundary, stream, recorder, raf, flushTimer;
     let lastActivity=performance.now(), lastMediaTime=-1, limit=30000;
     const guard=setInterval(()=>{
       if (performance.now()-lastActivity>limit) cancel(problem('stalled'));
     },1000);
     listen(video,'error',()=>cancel(problem('input')));
 
+    async function seek(element,time) {
+      if (!element.seeking && element.currentTime===time) return;
+      const ready=once(element,'seeked');
+      element.currentTime=time;
+      await ready;
+      job.signal.throwIfAborted();
+    }
+    // Native recording follows a real-time clock. Snapshot both boundary
+    // pictures independently so a late animation callback cannot cross OUT.
+    async function boundaryFrames(start,end) {
+      boundary=document.createElement('video');
+      boundary.preload='auto'; boundary.playsInline=true; boundary.muted=true;
+      listen(boundary,'error',()=>cancel(problem('input')));
+      const ready=once(boundary,'loadeddata');
+      boundary.src=sourceUrl;
+      await ready;
+      job.signal.throwIfAborted();
+      const last=document.createElement('canvas');
+      last.width=width; last.height=height;
+      const inside=Math.min(.001,(end-start)/4);
+      await seek(boundary,end-inside);
+      last.getContext('2d').drawImage(boundary,0,0,width,height);
+      await seek(boundary,start+inside);
+      return {first:boundary,last};
+    }
     async function record() {
       // Bind Web Audio and unlock playback in the initiating click's call stack.
       // Only the capture destination is connected; the speakers receive no export audio.
       audio=new AudioEngine();
       audioSource=audio.createMediaElementSource(video);
       audioOutput=audio.createMediaStreamDestination();
-      audioSource.connect(audioOutput);
-      video.src=sourceUrl;
+      audioGate=audio.createGain();
+      audioGate.gain.value=0;
+      audioSource.connect(audioGate).connect(audioOutput);
+      if (start>0 || endTime!=null) {
+        const url=new URL(sourceUrl,location.href);
+        url.hash='t='+start+(endTime!=null?','+endTime:'');
+        video.src=url.href;
+      } else video.src=sourceUrl;
       // Start playback once in the user gesture. Warm the private decoder and
       // audio clock, then seek while still playing; a second play() can lose
       // the original activation on iOS.
@@ -127,21 +178,27 @@ window.BrowserVideoExport = (() => {
       job.signal.throwIfAborted();
       const withAudio=hasAudio(video);
       if (!Number.isFinite(video.duration) || video.duration<=0 || !video.videoWidth) throw problem('timeline');
-      if (video.duration>.35) {
+      const end=Math.min(endTime??video.duration,video.duration);
+      if (start>=end) throw problem('range');
+      const trimmed=start>0 || end<video.duration;
+      const length=end-start;
+      const [stills,buffer]=await Promise.all([
+        trimmed ? boundaryFrames(start,end) : null,
+        trimmed && withAudio ? decodedRangeAudio(audio,sourceUrl,video.duration,job.signal) : null
+      ]);
+      job.signal.throwIfAborted();
+      if (video.currentTime+.05<start) await seek(video,start);
+      if (length>.35 && !video.paused) {
         await new Promise(resolve=>{
           function warm() {
-            if (video.currentTime>=Math.min(.3,video.duration/4)) resolve();
+            if (video.paused || video.currentTime>=start+Math.min(.3,length/4)) resolve();
             else raf=requestAnimationFrame(warm);
           }
           warm();
         });
         job.signal.throwIfAborted();
-        const rewound=once(video,'seeked');
-        video.currentTime=0;
-        await rewound;
-        job.signal.throwIfAborted();
       }
-      const ended=video.ended?Promise.resolve():once(video,'ended');
+      if (trimmed || length>.35) await seek(video,start);
       const canvas=document.createElement('canvas');
       canvas.width=width; canvas.height=height;
       const ctx=canvas.getContext('2d');
@@ -152,19 +209,19 @@ window.BrowserVideoExport = (() => {
         image.width=width; image.height=height;
         layer=image.getContext('2d');
       }
-      function paint() {
+      function paint(source=video,time=video.currentTime) {
         if (mix<1) {
           ctx.clearRect(0,0,width,height);
-          ctx.drawImage(video,0,0,width,height);
+          ctx.drawImage(source,0,0,width,height);
         }
         if (renderer) {
-          renderer.draw(layer,video,{...options,time:video.currentTime});
+          renderer.draw(layer,source,{...options,time});
           ctx.globalAlpha=mix;
           ctx.drawImage(layer.canvas,0,0);
           ctx.globalAlpha=1;
         }
       }
-      paint();
+      paint(stills?.first || video,start);
       stream=canvas.captureStream(30);
       const track=stream.getVideoTracks()[0];
       if (!track) throw problem('unsupported');
@@ -177,20 +234,67 @@ window.BrowserVideoExport = (() => {
       listen(recorder,'error',()=>cancel(problem('recording')));
       listen(recorder,'stop',()=>{if (!finishedPlayback) cancel(problem('recording'));});
       const stopped=once(recorder,'stop');
+      let resolveAudio,playedAudio=0,sliceStart;
+      const audioDone=buffer ? new Promise(resolve=>{resolveAudio=resolve;}) : null;
+      function playSlice(lead=0) {
+        const remaining=Math.min(length,buffer.duration-start)-playedAudio;
+        if (remaining<=0) {resolveAudio();return;}
+        sliceSource=audio.createBufferSource();
+        sliceSource.buffer=buffer;
+        sliceSource.connect(audioOutput);
+        sliceSource.onended=resolveAudio;
+        sliceStart=audio.currentTime+lead;
+        sliceSource.start(sliceStart,start+playedAudio,remaining);
+      }
+      function pauseSlice() {
+        if (!sliceSource) return;
+        playedAudio+=Math.max(0,audio.currentTime-sliceStart);
+        sliceSource.onended=null;
+        sliceSource.stop();
+        sliceSource.disconnect();
+        sliceSource=null;
+      }
+      function openAudioUntilOut() {
+        const now=audio.currentTime;
+        audioGate.gain.cancelScheduledValues(now);
+        audioGate.gain.setValueAtTime(1,now);
+        if (trimmed) audioGate.gain.setValueAtTime(0,now+Math.max(0,end-video.currentTime));
+      }
+      let endPlayback;
+      const segmentPlayed=new Promise(resolve=>{endPlayback=resolve;});
+      function finishPlayback() {
+        if (finishedPlayback) return;
+        finishedPlayback=true;
+        audioGate.gain.cancelScheduledValues(audio.currentTime);
+        audioGate.gain.setValueAtTime(0,audio.currentTime);
+        if (trimmed) video.pause();
+        endPlayback();
+      }
+      listen(video,'ended',finishPlayback);
+      listen(video,'pause',()=>{
+        // A fragment may pause at its last presentation timestamp, a fraction
+        // of a frame before OUT, without dispatching the normal ended event.
+        if (trimmed && video.paused && video.currentTime>=end-Math.min(.05,length/2)) finishPlayback();
+      });
       function pump(now) {
         if (finishedPlayback || job.signal.aborted) return;
         try {
+          if (video.currentTime>=end) {finishPlayback();return;}
+          if (video.currentTime<start) {raf=requestAnimationFrame(pump);return;}
           // A decoder can hold its clock during buffering even at readyState 4.
           // Do not stretch that still frame and its buffered audio in the output.
           const recordingMs=(heldAt || now)-startedAt-heldMs;
-          const driftMs=recordingMs-video.currentTime*1000;
+          const driftMs=recordingMs-(video.currentTime-start)*1000;
           if (!heldAt && driftMs>85 && recorder.state==='recording') {
             recorder.pause();
             heldAt=now;
+            if (buffer) pauseSlice();
           } else if (heldAt && driftMs<18 && recorder.state==='paused') {
             recorder.resume();
             heldMs+=now-heldAt;
             heldAt=0;
+            if (buffer) playSlice();
+            else openAudioUntilOut();
           }
           if (video.currentTime!==lastMediaTime && video.readyState>=2) {
             if (now-lastDraw>=1000/30-1) {
@@ -198,37 +302,55 @@ window.BrowserVideoExport = (() => {
               lastActivity=now; lastMediaTime=video.currentTime;
             }
             if (now-lastReport>=200) {
-              onProgress?.(Math.min(.999,video.currentTime/video.duration));
+              onProgress?.(Math.max(0,Math.min(.999,(video.currentTime-start)/length)));
               lastReport=now;
             }
           }
           raf=requestAnimationFrame(pump);
         } catch { cancel(problem('recording')); }
       }
-      paint();
+      paint(stills?.first || video,start);
       startedAt=performance.now();
       recorder.start();
-      paint();
+      if (buffer) playSlice(.045);
+      else openAudioUntilOut();
+      paint(stills?.first || video,start);
       track.requestFrame?.();
       raf=requestAnimationFrame(pump);
       lastActivity=performance.now();
       limit=15000;
-      await ended;
+      if (video.paused && !video.ended) video.play().catch(()=>cancel(problem('input')));
+      if (video.ended) finishPlayback();
+      await segmentPlayed;
       job.signal.throwIfAborted();
-      finishedPlayback=true;
       cancelAnimationFrame(raf);
-      if (recorder.state==='paused') recorder.resume();
-      paint();
+      if (recorder.state==='paused') {
+        recorder.resume();
+        heldMs+=performance.now()-heldAt;
+        if (buffer) playSlice();
+      }
+      paint(stills?.last || video,end);
       track.requestFrame?.();
+      if (audioDone) await audioDone;
+      job.signal.throwIfAborted();
+      // A sub-packet cut still needs a complete encoded packet after encoder
+      // priming. Some muxers report their actual codec only when stopped.
+      // No material outside the selected buffer enters this tail.
+      const subPacketCut=trimmed && withAudio && length<.25;
+      if (subPacketCut) {
+        await new Promise(resolve=>{flushTimer=setTimeout(resolve,100);});
+        job.signal.throwIfAborted();
+      }
       // Give the compositor the final frame before flushing the recorder.
       await new Promise(resolve=>{raf=requestAnimationFrame(()=>{raf=requestAnimationFrame(resolve);});});
       job.signal.throwIfAborted();
+      const capturedLength=subPacketCut?Math.max(length,(performance.now()-startedAt-heldMs)/1000):length;
       recorder.stop();
       await stopped;
       job.signal.throwIfAborted();
       let blob=new Blob(chunks,{type:recorder.mimeType || 'video/'+format});
       if (!blob.size || !blob.type.toLowerCase().startsWith('video/'+format)) throw problem('recording');
-      if (format==='webm') blob=await finishWebM(blob,video.duration);
+      if (format==='webm') blob=await finishWebM(blob,capturedLength);
       job.signal.throwIfAborted();
       onProgress?.(1);
       return blob;
@@ -242,16 +364,27 @@ window.BrowserVideoExport = (() => {
     } finally {
       events.abort();
       clearInterval(guard);
+      clearTimeout(flushTimer);
       cancelAnimationFrame(raf);
       if (recorder && recorder.state!=='inactive') recorder.stop();
       video.pause();
       for (const track of stream?.getTracks() || []) track.stop();
       for (const track of audioOutput?.stream.getTracks() || []) track.stop();
       audioSource?.disconnect();
+      if (sliceSource) {
+        sliceSource.onended=null;
+        sliceSource.stop();
+        sliceSource.disconnect();
+      }
+      audioGate?.disconnect();
       audioOutput?.disconnect();
       if (audio && audio.state!=='closed') audio.close().catch(()=>{});
       video.removeAttribute('src');
       video.load();
+      if (boundary) {
+        boundary.removeAttribute('src');
+        boundary.load();
+      }
     }
   }
   return {formats, render};

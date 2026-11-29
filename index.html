@@ -8,13 +8,14 @@
 <meta name="description" content="A local photo and video editor by Tomasz Młynik. Compare fixed and merging cells, choose a shape and edit a tape of 1–12 colours.">
 <title>Box Field Studio · Matuzale</title>
 <link rel="icon" type="image/svg+xml" href="assets/matuzale-rekin.svg">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <script defer src="filters.js?v=2"></script>
-<script defer src="labels.js?v=5"></script>
+<script defer src="labels.js?v=6"></script>
 <script defer src="i18n.js?v=5"></script>
 <script defer src="tape-editor.js?v=5"></script>
-<script defer src="browser-export.js?v=5"></script>
-<script defer src="studio.js?v=5"></script>
+<script defer src="browser-export.js?v=6"></script>
+<script defer src="clip-range.js?v=6"></script>
+<script defer src="studio.js?v=6"></script>
 </head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -145,7 +146,35 @@
 <div class="picture" id="picture"><canvas id="preview" width="960" height="540" aria-label="Current preview frame" data-i18n-aria-label="preview.frame"></canvas><span id="splitLine" hidden></span><div class="split-tags" id="splitTags" hidden><span id="leftName"></span><span id="rightName"></span></div></div>
 <div class="stage-note" id="stageNote">Loading the attractor…</div><div id="dragHint" hidden data-i18n="preview.drop">Drop a photo or video</div>
 </div>
-<div class="transport"><button id="play" type="button" aria-label="Play" title="Play" disabled><span class="play-glyph" aria-hidden="true"></span></button><span id="clock" class="num">00:00</span><input type="range" id="seek" aria-label="Video position" data-i18n-aria-label="preview.position" min="0" max="1" step="0.001" value="0" disabled><span id="length" class="num">00:00</span></div>
+<div id="clipRange" hidden>
+  <div class="transport">
+    <button id="play" type="button" aria-label="Play" title="Play" disabled><span class="play-glyph" aria-hidden="true"></span></button>
+    <span id="clock" class="num">00:00</span>
+    <input type="range" id="seek" aria-label="Video position" data-i18n-aria-label="preview.position" min="0" max="1" step="0.001" value="0" disabled>
+    <span id="length" class="num">00:00</span>
+  </div>
+  <section class="clip-editor" aria-labelledby="clipRangeTitle">
+    <div class="clip-heading">
+      <h3 id="clipRangeTitle" data-i18n="clip.title">Clip range</h3>
+      <span class="clip-duration"><span data-i18n="clip.duration">Duration</span> <b id="rangeLength">00:00.00</b></span>
+    </div>
+    <div class="marker-rail">
+      <div class="marker-spine" aria-hidden="true"><i class="marker-head"></i></div>
+      <input type="range" id="inMarker" min="0" max="1" step="0.01" value="0" aria-label="IN point, start of clip" data-i18n-aria-label="clip.in">
+      <input type="range" id="outMarker" min="0" max="1" step="0.01" value="1" aria-label="OUT point, end of clip" data-i18n-aria-label="clip.out">
+    </div>
+    <div class="clip-tools">
+      <div class="cue-keys">
+        <button id="setIn" type="button" class="cue-key" aria-describedby="inTime" title="Set the IN point at the playhead" data-i18n-title="clip.setInHint"><span data-i18n="clip.setIn">Set IN</span><b id="inTime" aria-hidden="true">00:00.00</b></button>
+        <button id="setOut" type="button" class="cue-key" aria-describedby="outTime" title="Set the OUT point at the playhead" data-i18n-title="clip.setOutHint"><span data-i18n="clip.setOut">Set OUT</span><b id="outTime" aria-hidden="true">00:00.00</b></button>
+      </div>
+      <div class="range-actions">
+        <button id="loopRange" type="button" aria-pressed="false" title="Play the selected range on repeat" data-i18n-title="clip.loopHint"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 9V7.5A2.5 2.5 0 0 1 5.5 5H16m-3-3 3 3-3 3m4 3v1.5a2.5 2.5 0 0 1-2.5 2.5H4m3 3-3-3 3-3"/></svg><span data-i18n="clip.loop">Loop</span></button>
+        <button id="resetRange" type="button" title="Restore the full clip and turn off the loop" data-i18n-title="clip.resetHint"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8a7 7 0 1 1 1 7M3 3v5h5"/></svg><span data-i18n="clip.reset">Reset</span></button>
+      </div>
+    </div>
+  </section>
+</div>
 <div class="source"><div class="source-meta"><span class="cap" data-i18n="preview.media">Media</span><strong id="fileName">Clifford attractor</strong><span id="fileInfo" class="num"></span></div><div class="examples"><button id="loadDemo" type="button" class="link-button">Clifford</button><a class="link-button" href="?source=shark" data-i18n="demo.shark">ASCII shark</a></div></div>
 <div class="media-foot">
   <span class="drop-note" data-i18n="preview.dropHint">You can also drag a file onto the preview.</span>
@@ -304,6 +333,7 @@
       <label><span data-i18n="export.format">File format</span><select id="exportFormat"></select></label>
       <label><span data-i18n="export.size">Resolution</span><select id="exportSize"></select></label>
     </div>
+    <p id="exportRange" class="export-range"></p>
     <p id="exportSummary"></p>
     <p id="exportMethod"></p>
     <a id="exportSetup" href="https://github.com/MatuZale/box-field-studio#run-locally" target="_blank" rel="noopener noreferrer" data-i18n="file.setup" hidden>Local setup</a>

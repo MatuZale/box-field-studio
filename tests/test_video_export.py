@@ -1,4 +1,6 @@
+from array import array
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -80,6 +82,116 @@ class VideoExportTests(unittest.TestCase):
                     self.assertEqual((video['codec_name'], audio['codec_name']), codecs[name])
                     self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (32, 18, '3'))
                     self.assertEqual(out.suffix, '.' + name)
+
+
+    def test_selection_bounds(self):
+        from fractions import Fraction
+        video = studio.Media(64, 48, Fraction(10), False, 1.2, 0, 64, 48)
+        for params, expected in [({'start': '.4'}, (400_000, 1_200_000)),
+                                 ({'end': '.8'}, (0, 800_000)),
+                                 ({'start': '1.19', 'end': '1.2'}, (1_190_000, 1_200_000))]:
+            with self.subTest(params=params):
+                self.assertEqual(studio.clip_range(params, video, video.duration), studio.ClipRange(*expected))
+        for params in ({'start': 'NaN'}, {'end': 'inf'}, {'end': '-1'}, {'start': '-.01'},
+                       {'end': '1.21'}, {'start': '1.2'}, {'start': '.8', 'end': '.4'},
+                       {'start': '.4', 'end': '.4'}, {'end': ''}, {'start': 'x'}):
+            with self.subTest(params=params), self.assertRaises(studio.StudioError) as err:
+                studio.clip_range(params, video, video.duration)
+            self.assertEqual((err.exception.status, err.exception.code), (400, 'video_trim'))
+        still = studio.Media(64, 48, Fraction(1), True, 1., 0, 64, 48)
+        with self.assertRaises(studio.StudioError):
+            studio.clip_range({'end': '.5'}, still, still.duration)
+
+    def test_half_open_trim_keeps_only_the_selected_scene_and_sound(self):
+        try:
+            ffmpeg, ffprobe, _ = (studio.executable(name) for name in ('ffmpeg', 'ffprobe', 'node'))
+        except studio.StudioError:
+            self.skipTest('The local video tools are not installed')
+        available = studio.video_formats(ffmpeg)
+        if not available:
+            self.skipTest('This installation has no supported video profiles')
+
+        def probe_output(out, metadata, *args):
+            return json.loads(subprocess.check_output([ffprobe, '-v', 'error', *args, '-show_entries', metadata,
+                                                       '-of', 'json', str(out)], timeout=10))
+
+        def decode(out, *args):
+            return subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(out), *args, 'pipe:1'], timeout=10)
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source, pcm = folder / 'scenes.mkv', folder / 'tones.pcm'
+            # Four red, four green, then four blue frames; each scene has its own
+            # tone. FFV1 with a long GOP keeps the fixture independent of libx264.
+            frame_bytes = 64 * 48 * 3
+            frames = b''.join(bytes(c) * (64 * 48 * 4) for c in [(240, 20, 20), (18, 240, 20), (10, 20, 240)])
+            sample_rate = 48000
+            pcm.write_bytes(array('h', (round(12000 * math.sin(2 * math.pi * (200, 2000, 400)[i // 19200]
+                                                              * i / sample_rate)) for i in range(57600))).tobytes())
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-s', '64x48', '-framerate', '10',
+                            '-pix_fmt', 'rgb24', '-i', 'pipe:0', '-f', 's16le', '-ar', '48000', '-ac', '1',
+                            '-i', str(pcm), '-c:v', 'ffv1', '-g', '120', '-c:a', 'pcm_s16le', str(source)],
+                           input=frames, check=True, timeout=10)
+            for name in available:
+                for opacity, variant in [('0', 'classic'), ('.5', 'classic'), ('1', 'merged')]:
+                    with self.subTest(format=name, opacity=opacity):
+                        params = {'format': name, 'variant': variant, 'palette': 'source', 'opacity': opacity,
+                                  'start': '.4', 'end': '.8'}
+                        out = studio.process(source, folder, params, True, lambda: True)
+                        packets = probe_output(out, 'packet=pts_time,duration_time', '-select_streams', 'v')['packets']
+                        self.assertEqual([float(p['pts_time']) for p in packets], [0., .1, .2, .3])
+                        self.assertAlmostEqual(float(packets[-1]['duration_time']), .1, places=3)
+                        pixels = decode(out, '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo')
+                        self.assertEqual(len(pixels), 4 * frame_bytes)
+                        for offset in range(0, len(pixels), frame_bytes):
+                            frame = pixels[offset:offset + frame_bytes]
+                            red, green, blue = (sum(frame[c::3]) for c in range(3))
+                            self.assertGreater(green, 3 * max(red, blue))
+                        samples = array('h')
+                        # Opus signals priming/discard samples in the container;
+                        # AAC also has a padded final packet outside its edit list.
+                        limit = [] if name == 'webm' else ['-t', '0.400']
+                        samples.frombytes(decode(out, '-vn', *limit,
+                                                 '-ar', str(sample_rate), '-ac', '1', '-f', 's16le'))
+                        self.assertEqual(len(samples), 19200)
+                        for window in (samples[48:2448], samples[-2448:-48]):
+                            crossings = sum((a > 0) != (b > 0) for a, b in zip(window, window[1:]))
+                            self.assertAlmostEqual(crossings * sample_rate / (2 * len(window)), 2000, delta=40)
+
+            # End-of-file with an implicit OUT and a range shorter than one input
+            # frame. In particular, the last picture must be blue, not empty.
+            silent = folder / 'silent.mkv'
+            subprocess.run([ffmpeg, '-v', 'error', '-i', str(source), '-an', '-c:v', 'copy', '-live', '1',
+                            str(silent)], check=True, timeout=10)
+            self.assertEqual(studio.probe(silent).duration, 0)
+            for name in available:
+                with self.subTest(short_eof=name):
+                    out = studio.process(silent, folder, {'format': name, 'opacity': '.5', 'palette': 'source',
+                                                         'start': '1.19'}, True, lambda: True)
+                    metadata = probe_output(out, 'format=duration:stream=codec_type')
+                    self.assertEqual([s['codec_type'] for s in metadata['streams']], ['video'])
+                    self.assertAlmostEqual(float(metadata['format']['duration']), .01, places=3)
+                    pixels = decode(out, '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo')
+                    self.assertEqual(len(pixels), frame_bytes)
+                    self.assertGreater(sum(pixels[2::3]), 3 * max(sum(pixels[::3]), sum(pixels[1::3])))
+                with self.subTest(subframe_scene_change=name):
+                    out = studio.process(source, folder, {'format': name, 'opacity': '.5', 'palette': 'source',
+                                                         'start': '.39', 'end': '.41'}, True, lambda: True)
+                    packets = probe_output(out, 'packet=pts_time,duration_time', '-select_streams', 'v')['packets']
+                    self.assertEqual([(float(p['pts_time']), float(p['duration_time'])) for p in packets],
+                                     [(0., .01), (.01, .01)])
+                    pixels = decode(out, '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo')
+                    self.assertEqual(len(pixels), 2 * frame_bytes)
+                    first, second = pixels[:frame_bytes], pixels[frame_bytes:]
+                    self.assertGreater(sum(first[::3]), 3 * sum(first[1::3]))
+                    self.assertGreater(sum(second[1::3]), 3 * sum(second[::3]))
+
+            # The preview always covers the original clip, even for a client
+            # that accidentally sends export-specific markers to /convert.
+            if 'mp4' in available:
+                original = studio.process(source, folder, {}, False, lambda: True).read_bytes()
+                with_range = studio.process(source, folder, {'start': '.4', 'end': '.8'}, False, lambda: True)
+                self.assertEqual(with_range.read_bytes(), original)
 
 
 if __name__ == '__main__':

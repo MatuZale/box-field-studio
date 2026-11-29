@@ -18,10 +18,15 @@
   let token = null;
   let localFormats = [];
   let localSizes = [];
+  let localTrim = false;
   const browserFormats = window.BrowserVideoExport?.formats() || [];
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
   const dialog = byId("exportDialog");
+  const clipRange = window.createClipRange({
+    onChange: syncUI,
+    onPlaybackError: () => setStatus("playbackFailed", true)
+  });
   let chosenFormat = "mp4";
   let chosenSize = "source";
   let sourceNumber = 0;
@@ -182,7 +187,8 @@
     return error;
   }
   function clock(seconds) {
-    const whole = Math.floor(Math.max(0, Number(seconds) || 0));
+    if (!Number.isFinite(seconds)) return "—";
+    const whole = Math.floor(Math.max(0, seconds));
     return String(Math.floor(whole / 60)).padStart(2, "0") + ":" + String(whole % 60).padStart(2, "0");
   }
   function setTrack(input) {
@@ -310,9 +316,12 @@
     seek.disabled = !valid;
     seek.max = valid ? String(v.duration) : "1";
     seek.value = valid ? String(v.currentTime) : "0";
-    byId("clock").textContent = clock(v?.currentTime);
+    const position = clipRange.timecode(valid ? v.currentTime : 0);
+    byId("clock").textContent = position;
+    seek.setAttribute("aria-valuetext", position);
     byId("length").textContent = clock(valid ? v.duration : 0);
     setTrack(seek);
+    if (valid) byId("clipRange").style.setProperty("--head-pos", (v.currentTime / v.duration * 100) + "%");
   }
   function cancelPlaybackFrames() {
     if (!playingCallback) return;
@@ -324,11 +333,13 @@
   function schedulePlaybackFrames(video) {
     if (playingCallback || video !== active?.element || video.paused || video.ended || document.hidden) return;
     const native = typeof video.requestVideoFrameCallback === "function";
-    const tick = () => {
+    const tick = (_now, frame) => {
       playingCallback = null;
       if (active?.element !== video || video.paused || document.hidden) return;
-      frameVersion++;
-      invalidate();
+      if (!clipRange.wrapAtEnd(frame?.mediaTime)) {
+        frameVersion++;
+        invalidate();
+      }
       timeline();
       schedulePlaybackFrames(video);
     };
@@ -356,6 +367,7 @@
     cancelPlaybackFrames();
     release(active);
     active = item;
+    clipRange.setVideo(item.video ? item.element : null);
     if (entryPitch && item.demo !== "shark") { byId("pitch").value = "24"; entryPitch = false; }
     sourceNumber++;
     frameVersion++;
@@ -378,9 +390,10 @@
       const opts = { signal: item.events.signal };
       v.addEventListener("play", () => { timeline(); schedulePlaybackFrames(v); }, opts);
       v.addEventListener("pause", () => { cancelPlaybackFrames(); timeline(); frameVersion++; invalidate(); }, opts);
-      v.addEventListener("ended", timeline, opts);
+      v.addEventListener("ended", () => { clipRange.onEnded(); timeline(); }, opts);
+      v.addEventListener("timeupdate", () => clipRange.wrapAtEnd(), opts);
       v.addEventListener("seeked", () => { resetLayers(); frameVersion++; invalidate(); timeline(); schedulePlaybackFrames(v); }, opts);
-      v.addEventListener("durationchange", timeline, opts);
+      v.addEventListener("durationchange", () => { clipRange.refreshDuration(); timeline(); }, opts);
       v.addEventListener("error", () => setStatus("interrupted",true), opts);
     }
     fitPicture();
@@ -465,6 +478,7 @@
         token = info.token;
         localFormats = info.apiVersion >= 2 ? videoFormats.filter(f => info.videoFormats?.includes(f)) : ["mp4"];
         localSizes = info.apiVersion >= 2 ? videoSizes.filter(size => info.videoSizes?.includes(size)) : ["source"];
+        localTrim = info.videoTrim === true;
         if (dialog.open && !exportJob) configureExport();
       }
     } catch { /* Native imports work without a local server. */ }
@@ -553,10 +567,11 @@
     a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url),30000);
   }
-  function exportName(item, ext, variant, shape, resolution = "") {
+  function exportName(item, ext, variant, shape, resolution = "", range = null) {
     const stem = item.demo === "shark" ? "Rekin-ASCII" : item.demo ? "Clifford" : item.name.replace(/\.[^./]+$/,"");
     const suffix = variant !== "source" && shape !== "square" ? "-" + shape : "";
-    return stem + "-" + variant + suffix + (resolution ? "-" + resolution : "") + "." + ext;
+    const cut = range ? "-in" + range.startTime.toFixed(2) + "-out" + range.endTime.toFixed(2) : "";
+    return stem + "-" + variant + suffix + cut + (resolution ? "-" + resolution : "") + "." + ext;
   }
   byId("saveFrame").addEventListener("click", () => {
     if (!active || active.element.seeking) return;
@@ -570,7 +585,8 @@
     } catch { setStatus("frameSaveFailed",true); }
   });
   function availableFormats() {
-    return videoFormats.filter(format => localFormats.includes(format) || browserFormats.includes(format));
+    const native = localTrim || !clipRange.selection() ? localFormats : [];
+    return videoFormats.filter(format => native.includes(format) || browserFormats.includes(format));
   }
 
   function outputDimensions(item, size, format) {
@@ -582,7 +598,7 @@
   }
 
   function useLocalEncoder(format, size) {
-    return localFormats.includes(format) && localSizes.includes(size);
+    return localFormats.includes(format) && localSizes.includes(size) && (localTrim || !clipRange.selection());
   }
 
   function configureExport() {
@@ -605,20 +621,27 @@
       choices.push({size, width, text: pixels + (tag ? " · " + tag : "")});
     }
     choices.sort((a,b) => b.width - a.width);
-    const canExport = Boolean(fmt) && choices.length > 0 && dimensions(active.element).every(n => n >= 2);
     resolution.replaceChildren(...choices.map(option => new Option(option.text, option.size)));
     resolution.value = choices.some(o => o.size === chosenSize) ? chosenSize : choices[0]?.size || "";
-    fileFormat.disabled = resolution.disabled = byId("startExport").disabled = !canExport || !!exportJob;
+    const local = useLocalEncoder(fmt, resolution.value);
+    const knownDuration = Number.isFinite(active.element.duration) && active.element.duration > 0;
+    const canExport = Boolean(fmt) && choices.length > 0 && dimensions(active.element).every(n => n >= 2)
+      && (local || knownDuration);
+    fileFormat.disabled = !fmt || !!exportJob;
+    resolution.disabled = byId("startExport").disabled = !canExport || !!exportJob;
     byId("exportSource").textContent = byId("fileName").textContent + " · " + clock(active.element.duration);
+    byId("exportRange").textContent = clipRange.exportLabel();
     byId("exportSummary").hidden = !canExport;
     byId("exportSummary").textContent = t("export.summary", {
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
     });
-    const method = !fmt ? "export.unavailable" : !canExport ? "export.tooSmall"
-      : useLocalEncoder(fmt, resolution.value) ? "export.local" : "export.browser";
+    let method = local ? "export.local" : "export.browser";
+    if (!fmt) method = localFormats.length && clipRange.selection() && !localTrim ? "export.updateForTrim" : "export.unavailable";
+    else if (!knownDuration && !local) method = "export.unknownDuration";
+    else if (!canExport) method = "export.tooSmall";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
-    byId("exportSetup").hidden = method !== "export.unavailable";
+    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.unknownDuration"].includes(method);
   }
 
   function showExportError(message) {
@@ -657,6 +680,11 @@
       variant, shape, palette, pitch, opacity, format, size
     });
     if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
+    if (settings.startTime !== undefined) {
+      params.set("start", String(settings.startTime));
+      // A converted preview can end a fraction of a frame later than its source.
+      if (settings.endTime < item.element.duration) params.set("end", String(settings.endTime));
+    }
     if (item.demo) params.set("demo",item.demo === "shark" ? "shark" : "1");
     if (lumaKey !== null) params.set("lumaKey", String(lumaKey));
     const r = await fetch("render?" + params, {
@@ -677,9 +705,10 @@
     const format = byId("exportFormat").value;
     const size = byId("exportSize").value;
     const [width, height] = outputDimensions(item, size, format);
+    const range = clipRange.selection();
     const settings = {variant, shape: prefs.shape, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
       opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
-      format, size, width, height};
+      format, size, width, height, ...range};
     const task = new AbortController();
     exportJob = task;
     const local = useLocalEncoder(format, size);
@@ -703,7 +732,7 @@
             byId("exportActivityText").textContent = Math.round(fraction * 100) + "%";
           }});
       task.signal.throwIfAborted();
-      download(blob, exportName(item, format, variant, settings.shape, size === "source" ? "" : width + "x" + height));
+      download(blob, exportName(item, format, variant, settings.shape, size === "source" ? "" : width + "x" + height, range));
       dialog.close();
       setStatus("export.ready");
     } catch (error) {
@@ -715,7 +744,7 @@
         if (dialog.open) configureExport();
         syncUI();
         if (!pendingImport && active === item) {
-          if (resumePreview && !document.hidden) item.element.play().catch(() => timeline());
+          if (resumePreview && !document.hidden) clipRange.play();
           if (!dialog.open && (document.activeElement === document.body || dialog.contains(document.activeElement))) {
             byId("saveFilm").focus({preventScroll:true});
           }
@@ -742,19 +771,17 @@
     if (file) importSource(file);
   });
   byId("loadDemo").addEventListener("click",() => importSource());
-  byId("play").addEventListener("click",async () => {
+  byId("play").addEventListener("click",() => {
     if (!active?.video) return;
     const v = active.element;
     if (!v.paused) {v.pause(); return;}
-    if (v.ended) v.currentTime = 0;
-    try { await v.play(); } catch { if (active?.element === v) setStatus("playbackFailed",true); }
+    clipRange.play();
   });
   byId("seek").addEventListener("input",e => {
     if (!active?.video) return;
     const t = e.target.valueAsNumber;
-    active.element.currentTime = t;
-    byId("clock").textContent = clock(t);
-    setTrack(e.target);
+    clipRange.seek(t);
+    timeline();
   });
   for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="view"],#pair,#lumaKey,#pitch,#opacity,#split')) {
     input.addEventListener("input",() => {
