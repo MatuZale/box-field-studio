@@ -28,7 +28,7 @@ On video, a small tolerance for existing groups and a short transition smooth th
 
 The public site is a static application built with HTML, CSS, JavaScript and Canvas. It previews browser-readable media and exports PNGs at the preview resolution, up to 1280 pixels on the long edge. To serve it yourself, publish the repository root with its directory structure intact. There is no build step.
 
-For whole-video export or additional input formats, install **Python 3**, **Node.js**, **FFmpeg** and **ffprobe**. Start the helper from the repository root.
+For whole-video export or additional input formats on macOS or Linux, put **Python 3**, **Node.js** (20 or newer recommended), **FFmpeg** and **ffprobe** on your PATH. Use FFmpeg and ffprobe builds with the `fd` input protocol, such as FFmpeg 7.1. Start the helper from the repository root.
 
 ```sh
 python3 studio_server.py
