@@ -66,6 +66,12 @@ class VideoExportTests(unittest.TestCase):
                 studio.process(None, None, {'grade': invalid}, True, lambda: True)
             self.assertEqual((err.exception.status, err.exception.details), (400, {'name': 'grade'}))
 
+    def test_shadow_cleanup_rejects_invalid_percentages_before_decoding(self):
+        for value in ('', '-1', '101', '49.5', 'NaN', '1e2', '100%'):
+            with self.subTest(value=value), self.assertRaises(studio.StudioError) as err:
+                studio.process(None, None, {'shadowCleanup': value}, True, lambda: True)
+            self.assertEqual((err.exception.status, err.exception.details), (400, {'name': 'shadowCleanup'}))
+
     def test_grade_is_applied_to_filter_samples_in_trimmed_video(self):
         try:
             ffmpeg = studio.executable('ffmpeg')
@@ -147,6 +153,48 @@ class VideoExportTests(unittest.TestCase):
                         self.assertEqual(len(decoded[mode]), 3 * len(frame))
                     self.assertEqual(decoded[None], decoded['hybrid'])
                     self.assertEqual(len(set(decoded.values())), 3)
+
+    def test_shadow_cleanup_in_exported_video(self):
+        try:
+            ffmpeg = studio.executable('ffmpeg')
+            studio.executable('node')
+            studio.executable('ffprobe')
+            formats = studio.video_formats(ffmpeg)
+        except studio.StudioError:
+            self.skipTest('The local video tools are not installed')
+        if not formats:
+            self.skipTest('This installation has no supported video profiles')
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / 'shadows.mkv'
+            width, height = 320, 64
+            row = b''.join(bytes([grey]) * (80 * 3) for grey in (10, 22, 32, 180))
+            frame = row * height
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-s', f'{width}x{height}',
+                            '-framerate', '10', '-pix_fmt', 'rgb24', '-i', 'pipe:0', '-c:v', 'ffv1',
+                            str(source)], input=frame * 3, check=True, timeout=10)
+
+            def shadow_intensity(data):
+                # Sample the dark stripes, away from the bright stripe and codec boundaries.
+                return sum(sum(data[(y * width) * 3:(y * width + 192) * 3]) for y in range(height))
+
+            for variant in ('classic', 'merged'):
+                with self.subTest(variant=variant):
+                    params = {'variant': variant, 'format': formats[0], 'palette': 'custom', 'colors': 'FFFFAA',
+                              'numberMode': 'off', 'pitch': '192', 'opacity': '1'}
+                    decoded = {}
+                    for value in (None, '0', '50', '75', '100'):
+                        if value is not None:
+                            params['shadowCleanup'] = value
+                        out = studio.process(source, folder, params, True, lambda: True)
+                        decoded[value] = subprocess.check_output(
+                            [ffmpeg, '-v', 'error', '-i', str(out), '-frames:v', '1', '-pix_fmt', 'rgb24',
+                             '-f', 'rawvideo', 'pipe:1'], timeout=10)
+                    self.assertEqual(len(decoded[None]), len(frame))
+                    self.assertEqual(decoded[None], decoded['50'])
+                    for lower, upper in [('0', '50'), ('50', '75'), ('75', '100')]:
+                        self.assertGreater(shadow_intensity(decoded[lower]), shadow_intensity(decoded[upper]))
 
     def test_available_profiles_encode_a_real_miniature_movie(self):
         try:

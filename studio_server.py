@@ -483,6 +483,7 @@ def process(path, folder, params, render, connected, media=None):
     variant = params.get('variant', 'merged')
     shape = params.get('shape', 'square')
     number_mode = params.get('numberMode', 'hybrid')
+    shadow_cleanup = params.get('shadowCleanup', '50')
     palette = params.get('palette', 'source' if variant == 'classic' else 'reference')
     colors = params.get('colors')
     file_format = params.get('format', 'mp4') if render else 'mp4'
@@ -499,6 +500,8 @@ def process(path, folder, params, render, connected, media=None):
             raise StudioError('shape', 400)
         if number_mode not in ('hybrid', 'always', 'off'):
             raise StudioError('parameter', 400, name='numberMode')
+        if not re.fullmatch(r'(?:[0-9]{1,2}|100)', shadow_cleanup):
+            raise StudioError('parameter', 400, name='shadowCleanup')
         if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
     m = media or probe(path, size)
@@ -562,7 +565,7 @@ def process(path, folder, params, render, connected, media=None):
             renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
                               '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
                               '--variant',variant, '--shape',shape, '--lumaKey',threshold, '--palette',palette,
-                              '--numberMode', number_mode,
+                              '--numberMode', number_mode, '--shadowCleanup', shadow_cleanup,
                               *(['--grade', json.dumps(grade)] if grade else []),
                               *(['--colors', colors] if palette == 'custom' else [])],
                               stdin=dec.stdout, stdout=subprocess.PIPE)
@@ -609,7 +612,7 @@ class LocalServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     # The launcher uses this revision to recognize the running helper's capabilities.
-    server_version = 'BoxFieldStudio/3'
+    server_version = 'BoxFieldStudio/4'
 
     def log_message(self, *_):
         pass
@@ -700,7 +703,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api-info':
             return self.message(200, {'token': self.server.token, 'apiVersion': 2,
                                       'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES,
-                                      'videoTrim': True, 'videoGrade': True, 'videoNumberMode': True})
+                                      'videoTrim': True, 'videoGrade': True, 'videoNumberMode': True,
+                                      'videoShadowCleanup': True})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])
@@ -729,7 +733,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             fields = parse_qs(uri.query, keep_blank_values=True, max_num_fields=16)
             if uri.path == '/render':
-                for option in ('grade', 'numberMode'):
+                for option in ('grade', 'numberMode', 'shadowCleanup'):
                     if len(fields.get(option, [])) > 1:
                         raise StudioError('parameter', 400, name=option)
             params = {k:v[0] for k,v in fields.items()}

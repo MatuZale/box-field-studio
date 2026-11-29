@@ -26,6 +26,7 @@
   let localTrim = false;
   let localGrade = false;
   let localNumberMode = false;
+  let localShadowCleanup = false;
   const browserFormats = window.BrowserVideoExport?.formats() || [];
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
@@ -52,7 +53,8 @@
   const presetNames = presetIds.flatMap(id => window.StudioLabels["bank." + id]);
   const defaultPair = {leftTape:"matuzale", rightTape:"reference"};
   const comparisonTapes = {...defaultPair};
-  const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square", numberMode:"hybrid"};
+  const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square",
+    numberMode:"hybrid", shadowCleanup:50};
   let tapes = [];
   let listedTapes, listedLanguage;
   let namedTapes = new Map();
@@ -99,6 +101,9 @@
     }
     if (["square","circle","diamond","hexagon"].includes(saved.shape)) prefs.shape = saved.shape;
     if (["always","off","hybrid"].includes(saved.numberMode)) prefs.numberMode = saved.numberMode;
+    if (Number.isInteger(saved.shadowCleanup) && saved.shadowCleanup >= 0 && saved.shadowCleanup <= 100) {
+      prefs.shadowCleanup = saved.shadowCleanup;
+    }
     if (validColors(saved.colors)) prefs.colors = saved.colors.map(c => c.toUpperCase());
     for (const side of Object.keys(defaultPair)) {
       const id = localStorage.getItem(comparePrefix + side);
@@ -231,6 +236,7 @@
   for (const radio of document.querySelectorAll('input[name="shape"],input[name="numberMode"]')) {
     radio.checked = radio.value === prefs[radio.name];
   }
+  byId("shadowCleanup").value = prefs.shadowCleanup;
   applyTheme();
 
   function selected(name) {
@@ -310,11 +316,11 @@
     const lumaKey = byId("lumaKey").checked ? 0.08 : null;
     const gradeKey = color.grade ? Object.values(color.grade).join(",") : "";
     const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, prefs.numberMode,
-      color.palette, gradeKey, ...(color.colors || [])].join("|");
+      prefs.shadowCleanup, color.palette, gradeKey, ...(color.colors || [])].join("|");
     if (layer.key !== key) {
       layer.renderer ??= BoxFilters.createRenderer();
       layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, numberMode:prefs.numberMode, pitch:frame.pitch,
-        lumaKey, ...color, time:frame.time});
+        lumaKey, shadowCleanup:prefs.shadowCleanup, ...color, time:frame.time});
       layer.key = key;
     }
     return layer.canvas;
@@ -392,7 +398,8 @@
   }
   function syncUI() {
     const variant = selected("variant");
-    const compare = selected("view") === "split";
+    const view = selected("view");
+    const compare = view === "split";
     const pair = byId("pair").value;
     const both = compare && pair === "variants";
     const tapePair = compare && pair === "tapes";
@@ -403,6 +410,9 @@
     byId("gradeHint").textContent = shelfTape
       ? t("grade.tapeHint", {name: shelfTape.name}) : t("grade.hint");
     byId("keySetting").hidden = !both && variant !== "classic";
+    byId("shadowCleanupSetting").hidden = view === "source";
+    byId("shadowCleanupValue").value = prefs.shadowCleanup + "%";
+    byId("shadowCleanup").setAttribute("aria-valuetext", prefs.shadowCleanup + "%");
     byId("comparison").hidden = !compare;
     byId("splitLine").hidden = !compare || !active;
     byId("splitTags").hidden = !compare || !active;
@@ -418,7 +428,7 @@
     const formats = availableFormats();
     byId("availableFormats").textContent = formats.length
       ? t("formats.outputList", {formats: formats.join(", ").toUpperCase()}) : t("formats.stillsOnly");
-    for (const id of ["pitch", "opacity", "seek"]) setTrack(byId(id));
+    for (const id of ["pitch", "opacity", "shadowCleanup", "seek"]) setTrack(byId(id));
     invalidate();
   }
   function timeline() {
@@ -599,6 +609,7 @@
         localTrim = info.videoTrim === true;
         localGrade = info.videoGrade === true;
         localNumberMode = info.videoNumberMode === true;
+        localShadowCleanup = info.videoShadowCleanup === true;
         if (dialog.open && !exportJob) configureExport();
       }
     } catch { /* Native imports work without a local server. */ }
@@ -736,9 +747,12 @@
       syncUI();
     }
   });
+  function nativeSupportsCleanup() {
+    return localShadowCleanup || (selected("variant") === "merged" && prefs.shadowCleanup === 50);
+  }
   function nativeSupportsSettings() {
     return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current)
-      && (localNumberMode || prefs.numberMode === "hybrid");
+      && (localNumberMode || prefs.numberMode === "hybrid") && nativeSupportsCleanup();
   }
   function availableFormats() {
     const native = nativeSupportsSettings() ? localFormats : [];
@@ -795,7 +809,8 @@
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
     }) + " · " + t("numbers.label") + " (" + t("numbers." + prefs.numberMode) + ")"
-      + (gradePanel.current ? " · " + t("grade.summary") : "");
+      + (gradePanel.current ? " · " + t("grade.summary") : "")
+      + (prefs.shadowCleanup !== 50 ? " · " + t("controls.shadowCleanup") + " " + prefs.shadowCleanup + "%" : "");
     const range = clipRange.selection();
     let method = local ? "export.local" : "export.browser";
     if (!fmt) {
@@ -803,12 +818,13 @@
       if (localFormats.length && range && !localTrim) method = "export.updateForTrim";
       if (localFormats.length && gradePanel.current && !localGrade) method = "export.updateForGrade";
       if (localFormats.length && prefs.numberMode !== "hybrid" && !localNumberMode) method = "numbers.updateHelper";
+      if (localFormats.length && !nativeSupportsCleanup()) method = "controls.updateForCleanup";
     } else if (!knownDuration && !local) method = "export.unknownDuration";
     else if (!canExport) method = "export.tooSmall";
     else if (!local && range && Math.round((range.endTime - range.startTime) * 1000) < 100) method = "export.browserShort";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
     byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.updateForGrade", "numbers.updateHelper",
-      "export.unknownDuration", "export.browserShort"].includes(method);
+      "controls.updateForCleanup", "export.unknownDuration", "export.browserShort"].includes(method);
   }
 
   function showExportError(message) {
@@ -849,6 +865,7 @@
     if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
     if (settings.grade) params.set("grade", JSON.stringify(settings.grade));
     if (settings.numberMode !== "hybrid") params.set("numberMode", settings.numberMode);
+    if (settings.shadowCleanup !== 50) params.set("shadowCleanup", String(settings.shadowCleanup));
     if (settings.startTime !== undefined) {
       params.set("start", String(settings.startTime));
       // A converted preview can end a fraction of a frame later than its source.
@@ -876,6 +893,7 @@
     const [width, height] = outputDimensions(item, size, format);
     const range = clipRange.selection();
     const settings = {variant, shape: prefs.shape, numberMode: prefs.numberMode, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
+      shadowCleanup: prefs.shadowCleanup,
       opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
       format, size, width, height, ...range};
     const task = new AbortController();
@@ -969,10 +987,14 @@
       invalidate();
     });
   }
-  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="numberMode"],input[name="view"],#pair,#lumaKey,#pitch,#opacity')) {
+  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="numberMode"],input[name="view"],#pair,#lumaKey,#pitch,#opacity,#shadowCleanup')) {
     input.addEventListener("input",() => {
       if (["shape", "numberMode"].includes(input.name) && input.checked) {
         prefs[input.name] = input.value;
+        persist();
+      }
+      if (input.id === "shadowCleanup") {
+        prefs.shadowCleanup = input.valueAsNumber;
         persist();
       }
       if (input.id === "pitch") entryPitch = false;

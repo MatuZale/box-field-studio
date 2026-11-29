@@ -20,17 +20,17 @@
 <meta property="og:image:alt" content="Box Field Studio by Matuzale. The same Clifford frame rendered with teal hexagons on the left and coral squares on the right.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="assets/matuzale-rekin.svg">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 <script defer src="grading.js?v=9"></script>
-<script defer src="filters.js?v=10"></script>
-<script defer src="labels.js?v=11"></script>
+<script defer src="filters.js?v=11"></script>
+<script defer src="labels.js?v=12"></script>
 <script defer src="i18n.js?v=5"></script>
 <script defer src="tape-editor.js?v=11"></script>
-<script defer src="browser-export.js?v=9"></script>
+<script defer src="browser-export.js?v=10"></script>
 <script defer src="clip-range.js?v=6"></script>
 <script defer src="grade-panel.js?v=9"></script>
 <script defer src="export-orb.js?v=2"></script>
-<script defer src="studio.js?v=12"></script>
+<script defer src="studio.js?v=13"></script>
 </head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -402,6 +402,15 @@
 <label id="keySetting" class="check-option" hidden><input type="checkbox" id="lumaKey"><span data-i18n="controls.keyBlack">Key out black</span></label>
 <div class="setting"><label for="pitch" data-i18n="controls.pitch">Grid spacing</label><output id="pitchValue" for="pitch">24 px</output><input id="pitch" type="range" min="10" max="64" step="1" value="24" aria-describedby="pitchHint"><small id="pitchHint" data-i18n="controls.pitchHint">Based on a 1920 px long edge.</small></div>
 <div class="setting"><label for="opacity" data-i18n="controls.opacity">Layer opacity</label><output id="opacityValue" for="opacity">100%</output><input id="opacity" type="range" min="0" max="100" step="1" value="100"></div>
+<details id="shadowCleanupSetting" class="cleanup-setting">
+  <summary data-i18n="controls.shadowCleanup">Background cleanup</summary>
+  <div class="setting">
+    <label for="shadowCleanup" data-i18n="controls.cleanupStrength">Strength</label>
+    <output id="shadowCleanupValue" for="shadowCleanup">50%</output>
+    <input id="shadowCleanup" type="range" min="0" max="100" step="1" value="50" aria-describedby="shadowCleanupHint">
+    <small id="shadowCleanupHint" data-i18n="controls.shadowCleanupHint">Lower the strength to keep faint details. Raise it to fade speckles on dark backgrounds.</small>
+  </div>
+</details>
 </section>
 <section class="inspector-section"><h2 data-i18n="view.title">View</h2><fieldset class="segments"><legend class="sr" data-i18n="view.mode">Preview mode</legend>
 <label><input type="radio" name="view" value="source"><span data-i18n="view.source">Source</span></label><label><input type="radio" name="view" value="filter" checked><span data-i18n="view.filter">Filter</span></label><label><input type="radio" name="view" value="split"><span data-i18n="view.compare">Compare</span></label>

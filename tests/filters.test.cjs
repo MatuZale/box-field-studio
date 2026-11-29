@@ -212,6 +212,43 @@ test('merged reference ink fades in across the shadow transition', () => {
   assert.ok(reds.slice(1).every((value, i) => value > reds[i]));
 });
 
+test('shadow cleanup preserves the published Merged default and restores both earlier variants at zero', () => {
+  const samples = grid(8, 8, (x, y) => {
+    const gray = 8 * y + x;
+    return [gray, gray, gray, 255];
+  });
+  const model = createModel();
+  const fingerprint = (shadowCleanup, variant = 'merged') => {
+    const {pixels} = frame(128, 128, samples, 8, 8,
+      {variant, palette:'reference', numberMode:'off', shadowCleanup}, model);
+    return createHash('sha256').update(new Uint8Array(pixels.buffer)).digest('hex');
+  };
+  // Reference frames from the released renderer (ecbd518) and its parent.
+  const released = '348c7ed3a5fa73c48fe17c40f48e569057f1fbb12e1c58d3ff01e049de9e6e21';
+  const beforeCleanup = 'c7464e52b4e8935b79aef42a17738aa84fc55f4d36f6d0d9c8a99879a14f604b';
+  assert.equal(fingerprint(), released);
+  assert.equal(fingerprint(0), beforeCleanup);
+  assert.equal(fingerprint(50), released);
+  assert.equal(fingerprint(0, 'classic'), 'dd63afcec9a1c2ec357745b229f91ba94d7df84c7e0374bc2e4314e358740c07');
+});
+
+test('both variants clean weak ink progressively and preserve brighter or saturated details', () => {
+  for (const variant of variants) for (const lumaKey of [null, .08]) {
+    const render = (rgba, shadowCleanup) => frame(48, 48, rgba, 1, 1,
+      {variant, lumaKey, palette:'reference', numberMode:'off', shadowCleanup}).pixels;
+    const at = strength => render([28, 28, 28, 255], strength);
+    const center = 24 * 48 + 24;
+    assert.deepEqual(at(100), render([0,0,0,0], 0));
+    assert.ok((at(75)[center] & 255) > (at(100)[center] & 255));
+    assert.ok((at(50)[center] & 255) > (at(75)[center] & 255));
+    for (const rgba of [[46,46,46,255], [0,36,180,255], [210,190,160,70]]) {
+      const original = render(rgba, 0);
+      assert.notDeepEqual(original, render([0,0,0,0], 0));
+      assert.deepEqual(render(rgba, 100), original);
+    }
+  }
+});
+
 test('partial source alpha gradually increases the visible tinted footprint', () => {
   for (const shape of shapes) for (const variant of variants) {
     const options = {variant,shape,palette:'custom',colors:['#FFF080']};

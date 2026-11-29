@@ -57,6 +57,8 @@ On video, a small tolerance for existing groups and a short transition smooth th
 
 With **Merged cells**, the **Source RGB** tape also tests colour differences. Two areas with similar brightness but different hues can stay separate on its side of a tape comparison. Each side shows the result that tape produces on its own.
 
+If a dark background picks up tiny coloured cells, open **Background cleanup** beneath **Layer opacity**. Both filters start at **50%**. Raise the strength for a noisy photo or clip, or lower it to recover faint detail. At **0%** this cleanup is off. Studio remembers the strength in this browser and uses it for both sides of a filter comparison, PNGs and video exports.
+
 ## Supported media and export
 
 Open **Supported formats** below the preview to see what you can import and which export formats are available on your device. After an import, a status light above the image confirms the file name. If the file cannot be opened, Studio shows a reason and keeps the previous shot and its IN/OUT points.

@@ -1174,6 +1174,18 @@ aside {
   font-size: 9px;
 }
 
+.cleanup-setting { margin-top: 12px; border-top: 1px solid var(--frame); }
+.cleanup-setting summary {
+  padding-block: 9px;
+  color: var(--muted);
+  font: 600 12px/1.4 var(--sans);
+  cursor: pointer;
+}
+.cleanup-setting summary::marker { color: var(--link); }
+.cleanup-setting summary:focus-visible { outline: 2px solid var(--focus); }
+.cleanup-setting .setting { margin-top: 0; }
+.cleanup-setting small { font: 12px/1.45 var(--sans); }
+
 input[type="range"] {
   align-self: center;
   appearance: none;

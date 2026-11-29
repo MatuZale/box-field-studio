@@ -236,6 +236,11 @@
       const palette = opts.palette || (classic ? 'source' : 'reference');
       const useSource = palette === 'source';
       const custom = palette === 'custom';
+      const shadowCleanup = Number.isFinite(opts.shadowCleanup) ? clamp(Math.round(opts.shadowCleanup), 0, 100) : 50;
+      // At 50 the published shadow ramp runs from signal 14 to 22 (out of 255).
+      const shadowScale = shadowCleanup / 50;
+      const shadowFloor = (14 / 255) * shadowScale;
+      const shadowFeather = (8 / 255) * shadowScale;
       if (palette === 'custom') {
         const key = colorKey(opts.colors);
         if (key !== customKey) { customTones = makeCustomRamp(opts.colors); customKey = key; }
@@ -353,13 +358,14 @@
         const level=levels[depth], i=y*level.w+x, j=i*4, n=1<<depth;
         const cover=level.least[i];
         const span = unit*n*(classic ? .936 : .884)*Math.sqrt(cover);
-        if (!classic || custom) {
+        if (shadowCleanup || custom) {
           const r=level.channels[j], g=level.channels[j+1], b=level.channels[j+2];
           // Keep saturated details such as blue strokes even at low luminance.
           const signal=Math.max(.2126*r+.7152*g+.0722*b, .32*Math.max(r,g,b))/255;
           // Near-black video backgrounds can leave a trace of coverage in every
           // cell. Fade the ink before drawing either the shape or its number.
-          if (!classic) alpha*=smooth((signal - 14/255) / (8/255));
+          // In Fixed cells, lumaKey independently controls the cell's footprint.
+          if (shadowCleanup) alpha*=smooth((signal - shadowFloor) / shadowFeather);
           if (custom) alpha*=Math.min(smooth(cover/.62), smooth(signal/.22));
         }
         if (alpha<.005 || span<.45) return;
