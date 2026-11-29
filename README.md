@@ -2,7 +2,7 @@
 
 Turn a photo or video into a grid of numbered shapes. Compare fixed and merging cells on the same frame, change their shape and colours, and save the result. [Open Box Field Studio](https://matuzale.github.io/box-field-studio/)
 
-![The Clifford attractor rendered as numbered hexagons, with Baltic Dusk and Coral Radio in the colour tape bank](docs/studio-preview.webp)
+![The Clifford attractor in Box Field Studio beside a shelf of illustrated colour tapes](docs/studio-preview.webp)
 
 ## Try it with your own image
 
@@ -16,7 +16,7 @@ On the public site, your browser reads the selected file on your device. Importe
 
 ## Save and reuse colour tapes
 
-Enter a **Tape name** and choose **Save tape**. Each stripe on the named cassette shows one swatch, in order from shadows to highlights. Save more tapes the same way, then select a cassette to apply its colours to another photo or video.
+Enter a **Tape name** and choose **Save tape**. Each cassette gets a printed VHS-style cover in your colours and a stripe for every swatch, in order from shadows to highlights. Renaming a tape keeps its cover. Switch between **Tape** and **Paper** to see the dark and light print treatments. The swatches you apply to your footage stay true to your palette in either theme.
 
 Editing a swatch on **Matuzale** or a saved tape copies its colours into **Custom**. Save the edited draft under a new name to keep both versions. You can also select a saved tape and choose **Save a copy** to duplicate it.
 
@@ -35,17 +35,32 @@ Both filters sample the source on a regular square grid. Each cell carries a bri
 
 On video, a small tolerance for existing groups and a short transition smooth the change between grouped and separate cells. Both filters use the same tape editor. A single swatch gives the shapes one colour. With two or more, consecutive swatches form a gradient from shadows to highlights. Very dark or nearly transparent samples fade toward the background even when the first custom swatch is bright.
 
+## Supported media and export
+
+Open **Supported formats** below the preview to see what you can import and which export formats are available on your device.
+
+| Media | On the public site | With the local helper |
+| --- | --- | --- |
+| Photo input | JPEG, PNG, WebP, GIF and AVIF, depending on the browser | Additional formats supported by your FFmpeg build, including TIFF |
+| Video input | MP4, MOV and WebM when the browser can decode the tracks inside the file | Additional containers and codecs, including MKV and AVI |
+| Still export | PNG of the visible preview, up to 1280 px on the long edge. Comparison exports include the split. | Same |
+| Video export | MP4 or WebM when the browser has a matching recorder. The browser chooses the codecs. | MP4 and QuickTime MOV with H.264/AAC, or WebM with VP9/Opus, depending on the installed encoders |
+
+To save the whole clip, choose **Save video**, select **File format** and **Resolution**, then choose **Export video**. The film uses the selected filter, shape, colours and opacity, with source audio when available. The menu shows the actual output dimensions in the orientation of your clip. For a 1920 × 1080 source you can choose 1920 × 1080, 1280 × 720, 960 × 540 or 854 × 480. A portrait clip gets portrait dimensions. Smaller sources keep their size.
+
+On the public site, keep Studio visible until the download begins. Recording takes about as long as the clip and targets up to 30 fps, depending on the device and source. The browser can add a few frames of padding. You can cancel from the export window. For frame-by-frame rendering, the local helper supports up to 60 fps. Both editions support video up to 1920 px on the long edge.
+
 ## Run locally
 
-The public site is a static application built with HTML, CSS, JavaScript and Canvas. It previews browser-readable media and exports PNGs at the preview resolution, up to 1280 pixels on the long edge. To serve it yourself, publish the repository root with its directory structure intact. There is no build step.
+The public edition is a static HTML, CSS, JavaScript and Canvas application. To serve it yourself, publish the repository root with its directory structure intact. There is no build step.
 
-For whole-video export or additional input formats on macOS or Linux, put **Python 3**, **Node.js** (20 or newer recommended), **FFmpeg** and **ffprobe** on your PATH. Use FFmpeg and ffprobe builds with the `fd` input protocol, such as FFmpeg 7.1. Start the helper from the repository root.
+For the local FFmpeg edition on macOS or Linux, put **Python 3**, **Node.js** (20 or newer recommended), **FFmpeg** and **ffprobe** on your PATH. Use FFmpeg and ffprobe builds with the `fd` input protocol, such as FFmpeg 7.1. Start the helper from the repository root.
 
 ```sh
 python3 studio_server.py
 ```
 
-On macOS you can also open **Studio.command** in Finder. The local helper opens Studio on the loopback interface. Choose a video and select **Save video** to render the selected filter, shape, tape and opacity as an H.264 MP4, with the first audio track encoded as AAC when present. Local video export supports up to 1920 pixels on the long edge and 60 fps. The comparison view is available as a PNG.
+On macOS you can also open **Studio.command** in Finder. The helper opens Studio on the loopback interface. Imported files are processed on that computer. The helper accepts files up to 512 MiB and clips up to 15 minutes. The export window tells you whether FFmpeg or the browser will render the selected format.
 
 ## Credits
 

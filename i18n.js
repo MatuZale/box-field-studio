@@ -8,8 +8,7 @@
     fixedCells: ["Fixed cells", "Stałe pola"],
     mergedCells: ["Merged cells", "Łączone pola"],
     rawSource: ["Source", "Źródło"],
-    exportTip: ["Save the selected filter and opacity to MP4 with the available audio.", "Zapisz wybrany filtr i krycie w MP4 wraz z dostępnym dźwiękiem."],
-    localExportTip: ["Open Studio.command to export a video.", "Eksport filmu jest dostępny po otwarciu Studio.command."],
+    exportTip: ["Choose the video format and resolution.", "Wybierz format i rozdzielczość filmu."],
     playVideo: ["Play", "Odtwórz"],
     pauseVideo: ["Pause", "Pauza"],
     stillFrame: ["still image", "kadr"],
@@ -35,10 +34,7 @@
     fileOpenFailed: ["Could not open this file.", "Nie udało się otworzyć materiału."],
     pngFailed: ["The browser could not create the PNG.", "Przeglądarka nie utworzyła pliku PNG."],
     frameSaveFailed: ["Could not save the frame. Try opening Studio.command.", "Nie udało się zapisać kadru. Spróbuj uruchomić Studio.command."],
-    exportingFilm: ["Exporting the video with the selected filter. Longer clips can take a few minutes.", "Trwa zapis całego filmu z wybranym filtrem. Dłuższe nagranie może wymagać kilku minut."],
-    mp4Failed: ["Could not export the MP4.", "Nie udało się wyrenderować MP4."],
     videoMissing: ["The server did not return a video file.", "Serwer nie zwrócił pliku wideo."],
-    mp4Ready: ["Your MP4 is ready to download.", "Film MP4 jest gotowy do pobrania."],
     playbackFailed: ["Could not start video playback.", "Nie udało się uruchomić odtwarzania filmu."]
   };
   const labels = Object.assign(Object.create(null), window.StudioLabels, messages);

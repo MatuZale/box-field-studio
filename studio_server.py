@@ -5,6 +5,7 @@ import contextlib
 from dataclasses import dataclass
 import errno
 from fractions import Fraction
+from functools import lru_cache
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -29,7 +30,7 @@ ASSET_DIR = STATIC / 'assets'
 DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin-ASCII.mp4'}
 # Serve only the files used by the editor. Inputs and generated media live outside this tree.
 PUBLIC_FILES = (
-    'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js',
+    'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js', 'browser-export.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -41,12 +42,22 @@ MAX_INPUT = 512 * 1024**2
 MAX_OUTPUT = 1024**3
 MAX_SECONDS = 15 * 60
 MAX_PIXELS = 64_000_000
+VIDEO_SIZES = ('source', 'half', '1920', '1280', '854')
+H264_AAC = ('-c:v', 'libx264', '-threads', '4', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart')
+VP9_OPUS = ('-c:v', 'libvpx-vp9', '-threads', '4', '-row-mt', '1', '-deadline', 'realtime', '-cpu-used', '7',
+            '-lag-in-frames', '0', '-crf', '30', '-b:v', '0', '-pix_fmt', 'yuv420p',
+            '-c:a', 'libopus', '-b:a', '128k', '-ar', '48000')
+VIDEO_FORMATS = {'mp4': ('video/mp4', H264_AAC),
+                 'webm': ('video/webm', VP9_OPUS),
+                 'mov': ('video/quicktime', H264_AAC)}
 # An explicit list of self-contained demuxers. The input protocol can access only
 # the open upload descriptor. A MOV reference, manifest or network URI cannot open another file.
 FORMATS = ','.join(('mov,mp4,m4a,3gp,3g2,mj2', 'matroska,webm', 'avi', 'asf', 'flv', 'mpeg',
                     'mpegts', 'ogg', 'gif', 'apng', 'bmp_pipe', 'jpeg_pipe', 'png_pipe', 'tiff_pipe',
                     'webp_pipe', 'jpegxl_pipe', 'j2k_pipe', 'ppm_pipe', 'pgm_pipe', 'pam_pipe'))
 BUSY = threading.BoundedSemaphore(1)
+FORMAT_CHECK = threading.Lock()
 STOPPING = threading.Event()
 
 
@@ -66,6 +77,18 @@ ERROR_TEXT = {
     'dimensions': (
         'The dimensions are invalid or exceed the 64-megapixel limit.',
         'Plik ma nieprawidłowe wymiary lub przekracza limit 64 megapikseli.'),
+    'video_dimensions': (
+        'Video must be at least two pixels wide and high.',
+        'Obie krawędzie filmu muszą mieć co najmniej dwa piksele.'),
+    'video_format': (
+        'Choose MP4, WebM or MOV for video export.',
+        'Wybierz MP4, WebM lub MOV do eksportu wideo.'),
+    'video_size': (
+        'Choose source, half, 1920, 1280 or 854 for the video size.',
+        'Wybierz rozmiar wideo: źródłowy, połowa, 1920, 1280 lub 854.'),
+    'video_encoder': (
+        'This FFmpeg installation cannot encode video and audio in {format}. Choose another format.',
+        'Ta instalacja FFmpeg nie może zakodować obrazu i dźwięku w formacie {format}. Wybierz inny format.'),
     'duration': (
         'A video can be up to 15 minutes long.',
         'Maksymalna długość jednego filmu to 15 minut.'),
@@ -172,6 +195,49 @@ def input_args(fd):
             '-fd', str(fd), '-i', 'fd:']
 
 
+@lru_cache(maxsize=2)
+def working_video_formats(ffmpeg, ffprobe):
+    """Try the actual encoder, audio encoder and muxer together once per tool installation."""
+    supported = []
+    with tempfile.TemporaryDirectory(prefix='box-field-formats-') as folder, tempfile.TemporaryFile() as audio:
+        audio.write(bytes(2 * 9600))   # 0.2 s of mono signed 16-bit PCM at 48 kHz.
+        for name, (_, options) in VIDEO_FORMATS.items():
+            audio.seek(0)
+            out = Path(folder) / ('sample.' + name)
+            cmd = [ffmpeg, '-nostdin', '-v', 'error',
+                   '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '16x16', '-framerate', '10', '-i', 'pipe:0',
+                   '-f', 's16le', '-ar', '48000', '-ac', '1', '-protocol_whitelist', 'fd',
+                   '-fd', str(audio.fileno()), '-i', 'fd:', '-map', '0:v', '-map', '1:a', *options,
+                   '-f', name, str(out)]
+            try:
+                subprocess.run(cmd, input=bytes(2 * 16 * 16 * 3), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, pass_fds=(audio.fileno(),), check=True, timeout=8)
+                with out.open('rb') as movie:
+                    probe_cmd = [ffprobe, '-v', 'error', '-show_entries', 'stream=codec_type',
+                                 '-of', 'csv=p=0', *input_args(movie.fileno())]
+                    streams = subprocess.run(probe_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                             pass_fds=(movie.fileno(),), timeout=8, check=True).stdout.splitlines()
+                if {b'video', b'audio'} <= set(streams):
+                    supported.append(name)
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return tuple(supported)
+
+
+def api_video_formats():
+    try:
+        executable('node')
+        return video_formats(executable('ffmpeg'))
+    except (StudioError, OSError):
+        return ()
+
+
+def video_formats(ffmpeg):
+    # Concurrent tabs should share the same initial FFmpeg probe.
+    with FORMAT_CHECK:
+        return working_video_formats(ffmpeg, executable('ffprobe'))
+
+
 @dataclass(frozen=True)
 class Media:
     width: int
@@ -180,13 +246,27 @@ class Media:
     still: bool
     duration: float
     video_index: int
+    source_width: int
+    source_height: int
 
 
-def probe(path):
+def video_dimensions(width, height, size):
+    if min(width, height) < 2:
+        raise StudioError('video_dimensions')
+    limit = 1920 if size in ('source', 'half') else int(size)
+    scale = min(1., limit / max(width, height))
+    if size == 'half':
+        scale *= .5
+    def even(side):
+        return max(2, min(2 * (side // 2), 2 * math.floor(side * scale / 2 + .5)))
+    return even(width), even(height)
+
+
+def probe(path, size='source'):
     with path.open('rb') as f:
         cmd = [executable('ffprobe'), '-v', 'error', '-show_entries',
                'stream=index,codec_type,width,height,avg_frame_rate,r_frame_rate,sample_aspect_ratio,duration,nb_frames:'
-               'stream_disposition=attached_pic:stream_side_data=rotation:format=format_name,duration',
+               'stream_disposition=attached_pic:stream_side_data=rotation:format=format_name,duration:format_tags=major_brand',
                '-of', 'json', *input_args(f.fileno())]
         try:
             result = subprocess.run(cmd, capture_output=True, pass_fds=(f.fileno(),), timeout=25)
@@ -213,7 +293,6 @@ def probe(path):
         if round(side.get('rotation', 0) / 90) % 2:
             width, height = height, width
             break
-    scale = min(1., 1920 / max(width, height))
     fmt = data.get('format', {})
     duration = 0.
     for value in (stream.get('duration'), fmt.get('duration')):
@@ -226,8 +305,11 @@ def probe(path):
             continue
     if duration > MAX_SECONDS:
         raise StudioError('duration', 413)
-    still = (fmt.get('format_name', '').endswith('_pipe')
-             or stream.get('nb_frames') == '1' or (fmt.get('format_name') == 'gif' and not duration))
+    kind = fmt.get('format_name', '')
+    image_brand = fmt.get('tags', {}).get('major_brand', '') in ('heic', 'heix', 'heim', 'heis', 'mif1', 'avif')
+    still = (kind.endswith('_pipe') or (image_brand and stream.get('nb_frames', '1') == '1')
+             or (kind in ('gif', 'apng') and stream.get('nb_frames') == '1')
+             or (kind == 'gif' and not duration))
     for value in (stream.get('avg_frame_rate'), stream.get('r_frame_rate'), '30'):
         try:
             rate = Fraction(value)
@@ -236,9 +318,13 @@ def probe(path):
         except (TypeError, ValueError, ZeroDivisionError):
             continue
     rate = min(rate, Fraction(60))
-    def side_px(size):
-        return max(1, round(size * scale)) if still else max(2, 2 * round(size * scale / 2))
-    return Media(side_px(width), side_px(height), rate, still, duration, stream['index'])
+    source_width, source_height = math.floor(width + .5), math.floor(height + .5)
+    if still:
+        scale = min(1., 1920 / max(width, height))
+        width, height = max(1, round(width * scale)), max(1, round(height * scale))
+    else:
+        width, height = video_dimensions(source_width, source_height, size)
+    return Media(width, height, rate, still, duration, stream['index'], source_width, source_height)
 
 
 def number(text, low, high, name):
@@ -258,9 +344,8 @@ def source_filter(m):
 def save_args(m, out):
     if m.still:
         return ['-an', '-frames:v', '1', '-pix_fmt', 'rgba', '-c:v', 'png', '-threads', '2', '-update', '1', str(out)]
-    args = ['-c:v', 'libx264', '-threads','4', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
-    return [*args, str(out)]
+    name = out.suffix[1:]
+    return [*VIDEO_FORMATS[name][1], '-f', name, str(out)]
 
 
 def stop_processes(processes):
@@ -293,22 +378,30 @@ def watch(processes, out, connected):
         raise StudioError('output_size', 413)
 
 
-def process(path, folder, params, render, connected):
+def process(path, folder, params, render, connected, media=None):
     variant = params.get('variant', 'merged')
     shape = params.get('shape', 'square')
     palette = params.get('palette', 'source' if variant == 'classic' else 'reference')
     colors = params.get('colors')
+    file_format = params.get('format', 'mp4') if render else 'mp4'
+    size = params.get('size', 'source') if render else 'source'
     if render:
+        if file_format not in VIDEO_FORMATS:
+            raise StudioError('video_format', 400)
+        if size not in VIDEO_SIZES:
+            raise StudioError('video_size', 400)
         if variant not in ('classic','merged') or palette not in ('source','reference','custom'):
             raise StudioError('preset', 400)
         if shape not in ('square', 'circle', 'diamond', 'hexagon'):
             raise StudioError('shape', 400)
         if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
-    m = probe(path)
-    out = folder / ('wynik.png' if m.still else 'wynik.mp4')
+    m = media or probe(path, size)
+    out = folder / ('wynik.png' if m.still else 'wynik.' + file_format)
     opacity = number(params.get('opacity', '1'), 0, 1, 'opacity') if render else 0.
     ffmpeg = executable('ffmpeg')
+    if not m.still and file_format not in video_formats(ffmpeg):
+        raise StudioError('video_encoder', 503, format=file_format.upper())
     if m.still:
         with path.open('rb') as media:
             header = media.read(32)
@@ -427,10 +520,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != 'HEAD':
             self.wfile.write(data)
 
-    def deliver(self, path, downloadable=False):
+    def deliver(self, path, downloadable=False, extra_headers=None):
         size = path.stat().st_size
         start, end = 0, size-1
-        more = {'Accept-Ranges':'bytes'}
+        more = {'Accept-Ranges':'bytes', **(extra_headers or {})}
         code = 200
         rng = self.headers.get('Range')
         if not downloadable and rng:
@@ -451,7 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             code=206
         if downloadable:
             more['Content-Disposition']=f'attachment; filename="Box-Field{path.suffix}"'
-        self.reply(code, mimetypes.guess_type(path.name)[0] or 'application/octet-stream',end-start+1,more)
+        kind = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+        if downloadable and path.suffix[1:] in VIDEO_FORMATS:
+            kind = VIDEO_FORMATS[path.suffix[1:]][0]
+        self.reply(code, kind,end-start+1,more)
         if self.command != 'HEAD':
             with path.open('rb') as source:
                 source.seek(start)
@@ -471,7 +567,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(403, 'host')
         path = urlsplit(self.path).path
         if path == '/api-info':
-            return self.message(200,{'token':self.server.token})
+            return self.message(200, {'token': self.server.token, 'apiVersion': 2,
+                                      'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])
@@ -524,8 +621,14 @@ class Handler(BaseHTTPRequestHandler):
                                 raise ConnectionAbortedError
                             f.write(chunk)
                             length-=len(chunk)
-                output=process(source,folder,params,uri.path=='/render',self.connected)
-                self.deliver(output,downloadable=True)
+                rendering = uri.path == '/render'
+                media = None if rendering else probe(source)
+                output = process(source, folder, params, rendering, self.connected, media)
+                headers = {}
+                if media and not media.still:
+                    headers = {'X-Studio-Source-Width': str(media.source_width),
+                               'X-Studio-Source-Height': str(media.source_height)}
+                self.deliver(output, downloadable=True, extra_headers=headers)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         except StudioError as exc:

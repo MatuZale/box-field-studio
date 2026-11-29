@@ -211,7 +211,7 @@ h1,h2,p {
   margin: 0 0 8px 1px;
 }
 
-.mast-section,.mast-actions,.cap,.num,.bank-note,.drop-note,.filter-card small,.setting small,output,.view-signal,.theme-switch,.examples,.local-hint {
+.mast-section,.mast-actions,.cap,.num,.bank-note,.drop-note,.filter-card small,.setting small,output,.view-signal,.theme-switch,.examples {
   font-family: var(--mono);
   font-weight: 600;
 }
@@ -651,20 +651,80 @@ button:disabled {
   font: 600 11px var(--mono);
 }
 
-.drop-note,.local-hint,.bank-note {
+.drop-note,.bank-note {
   color: var(--muted);
   font-size: 10px;
   line-height: 1.6;
 }
 
-.drop-note {
-  margin-top: 4px;
+.media-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-top: 5px;
 }
-
-.local-hint {
-  margin-bottom: 22px;
+.format-guide {
+  font-size: 12px;
+  color: var(--muted);
 }
+.format-guide summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--link);
+  font: 600 11px/1.6 var(--mono);
+}
+.format-guide[open] { flex-basis: 100%; }
+.format-guide dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 8px 0 6px;
+  padding: 10px 0;
+  border-block: 1px solid var(--hair);
+}
+.format-guide dt { color: var(--ink); font-weight: 600; }
+.format-guide dd { margin: 0; }
+.format-guide summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+.export-dialog {
+  width: min(450px, calc(100% - 28px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--frame);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 12px 60px #0007;
+}
+.export-dialog::backdrop { background: #101015b8; }
+.export-dialog form { padding: clamp(17px, 4vw, 25px); }
+.export-dialog header { padding-bottom: 14px; border-bottom: 1px solid var(--hair); }
+.export-dialog h2 { font-size: 24px; letter-spacing: -.045em; }
+#exportSource { overflow-wrap: anywhere; color: var(--muted); font: 600 11px/1.6 var(--mono); }
+.export-fields {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.35fr);
+  gap: 12px;
+  margin-block: 18px 12px;
+}
+.export-fields label span { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 600; }
+.export-fields select { min-height: 42px; padding-inline: 8px; }
+#exportSummary, #exportMethod, #exportSetup { font-size: 13px; line-height: 1.5; }
+#exportMethod { margin-block: 7px; color: var(--muted); }
+#exportActivity { display: flex; align-items: center; gap: 10px; margin-block: 16px; }
+#exportProgress { flex: 1; min-width: 0; height: 8px; accent-color: var(--accent); }
+#exportActivityText { font: 600 11px var(--mono); }
+#exportError { padding-block: 7px; color: var(--link); overflow-wrap: anywhere; }
+.export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.export-actions button { min-height: 40px; padding: 6px 13px; border-radius: 5px; border: 1px solid var(--frame); color: var(--ink); background: var(--raised); font-size: 14px; }
+#startExport { background: var(--ink); color: var(--bg); font-weight: 650; }
+@media(max-width: 400px) {
+  .export-fields { grid-template-columns: 1fr; }
+  .export-fields select { font-size: 16px; }
+}
 aside {
   grid-area: controls;
   min-width: 0;
@@ -940,9 +1000,16 @@ select {
   cursor: pointer;
 }
 .tape-case {
-  --shell: #312f34;
-  --paper: #f3f0e8;
-  --print: #20212a;
+  --shell: #2c2a34;
+  --paper: color-mix(in srgb, var(--plate-2, #797b95) 13%, #181c2a);
+  --print: #f5efdf;
+  --art-ground: var(--paper);
+  --art-ink: #f2e5ce;
+  --art-line: color-mix(in srgb, var(--art-ink) 48%, var(--art-ground));
+  --c0: color-mix(in srgb, var(--plate-0, #f4b72e) 78%, #fff1c8);
+  --c1: color-mix(in srgb, var(--plate-1, #ee7848) 84%, #fff0d8);
+  --c2: color-mix(in srgb, var(--plate-2, #ab63bb) 63%, #a492aa);
+  --c3: color-mix(in srgb, var(--plate-3, #6e9aff) 83%, #9fbfe2);
   display: flex;
   flex: 1;
   min-width: 0;
@@ -985,10 +1052,9 @@ select {
   display: grid;
   flex: 1;
   min-width: 0;
-  min-height: clamp(61px, 5.6vw, 87px);
-  grid-template-rows: minmax(min-content, 1fr) clamp(18px, 1.9vw, 29px) 5px;
+  min-height: clamp(109px, 10vw, 155px);
+  grid-template-rows: min-content minmax(43px, 1fr) clamp(22px, 2.2vw, 33px) 5px;
   align-items: stretch;
-  row-gap: 4px;
   overflow: hidden;
   border-radius: 1px 1px 3px 3px;
   background: var(--shell);
@@ -1011,45 +1077,32 @@ select {
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
 }
-.tape-paper::before {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  inset: 0 0 auto auto;
-  width: 22%;
-  height: 21px;
+.tape-art {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 43px;
+  overflow: hidden;
+  background: var(--art-ground);
   pointer-events: none;
 }
-.tape-choice[data-bank="auto"] .tape-paper::before {
-  background: repeating-linear-gradient(90deg, #575653 0 1px, transparent 1px 5px);
-  clip-path: polygon(0 100%,0 80%,25% 80%,25% 55%,50% 55%,50% 30%,75% 30%,75% 0,100% 0,100% 100%);
+:root[data-theme="paper"] .tape-case {
+  --shell: #c4beac;
+  --paper: color-mix(in srgb, var(--plate-0, #ac9888) 8%, #f3f0e8);
+  --print: #20212a;
+  --art-ink: #2d303d;
+  --art-line: color-mix(in srgb, var(--art-ink) 50%, var(--art-ground));
+  --c0: color-mix(in srgb, var(--plate-0, #f4b72e) 76%, #4a3940);
+  --c1: color-mix(in srgb, var(--plate-1, #ee7848) 72%, #4f3a43);
+  --c2: color-mix(in srgb, var(--plate-2, #ab63bb) 57%, #2d2e45);
+  --c3: color-mix(in srgb, var(--plate-3, #6e9aff) 72%, #3b4053);
+  border-color: #786f63;
+  box-shadow: inset 0 1px #fff7e2, inset 0 -2px #877e74, 1px 2px 0 #71675e, 2px 3px 3px #443d333d;
 }
-.tape-choice[data-bank="reference"] .tape-case { --paper: #302d49; --print: #fff2de; }
-.tape-choice[data-bank="reference"] .tape-paper::before {
-  background: repeating-linear-gradient(-24deg, #b8afcb 0 1px, transparent 1px 4px);
-  clip-path: polygon(30% 0,100% 0,100% 64%,0 100%);
-}
-.tape-choice[data-bank="source"] .tape-paper::before {
-  background: radial-gradient(circle at 70% 37%, #cf655c 0 17%, transparent 18%),
-    radial-gradient(circle at 84% 58%, #52976b 0 18%, transparent 19%),
-    radial-gradient(circle at 54% 59%, #718cc8 0 18%, transparent 19%);
-}
-.tape-choice[data-bank="matuzale"] .tape-case { --paper: #f4dfb4; }
-.tape-choice[data-bank="matuzale"] .tape-paper::before {
-  background: var(--stripe);
-  transform: skewX(-23deg) translateX(16%);
-}
-.tape-choice[data-bank="custom"] .tape-case { --paper: #d9dfdc; }
-.tape-choice[data-bank="custom"] .tape-paper::before {
-  background-image: linear-gradient(#50616669 1px,transparent 1px), linear-gradient(90deg, #50616669 1px, transparent 1px);
-  background-size: 5px 5px;
-}
-.tape-choice[data-bank="saved"] .tape-case { --paper: #f1e8d4; }
-.tape-choice[data-bank="saved"] .tape-paper::before {
-  inset: 2px 3px auto auto;
-  width: 11px;
-  height: 2px;
-  background: var(--tape-colours);
+:root[data-theme="paper"] .tape-case::before {
+  border-bottom-color: #fff7e1;
+  opacity: .65;
 }
 .tape-window {
   position: relative;
@@ -1057,7 +1110,7 @@ select {
   align-items: center;
   justify-content: space-between;
   align-self: stretch;
-  margin: 0 5%;
+  margin: 3px 5%;
   padding-inline: 5%;
   border: 1px solid #111015;
   border-radius: 3px;
@@ -1286,7 +1339,7 @@ select {
 
 @container (max-width: 550px) {
   .tape-bank { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 11px 11px 13px; }
-  .tape-paper { min-height: 54px; }
+  .tape-paper { min-height: 108px; }
   .tape-title { font-size: 11px; }
   .edit-actions button { min-height: 35px; }
 }

@@ -16,6 +16,14 @@
   let pendingImport = null;
   let exportJob = null;
   let token = null;
+  let localFormats = [];
+  let localSizes = [];
+  const browserFormats = window.BrowserVideoExport?.formats() || [];
+  const videoFormats = ["mp4", "webm", "mov"];
+  const videoSizes = ["source", "1280", "854", "half"];
+  const dialog = byId("exportDialog");
+  let chosenFormat = "mp4";
+  let chosenSize = "source";
   let sourceNumber = 0;
   let entryPitch = initialShark;
   let frameVersion = 0;
@@ -281,9 +289,11 @@
     byId("opacityValue").value = byId("opacity").value + "%";
     byId("splitValue").value = byId("split").value + "%";
     byId("saveFrame").disabled = !active;
-    byId("saveFilm").disabled = !active?.video || !token || !!exportJob || !!pendingImport;
-    byId("saveFilm").title = t(token ? "exportTip" : "localExportTip");
-    byId("fileModeHint").hidden = Boolean(token);
+    byId("saveFilm").disabled = !active?.video || !!exportJob || !!pendingImport;
+    byId("saveFilm").title = t(active?.video ? "exportTip" : "export.sourceNeeded");
+    const formats = availableFormats();
+    byId("availableFormats").textContent = formats.length
+      ? t("formats.outputList", {formats: formats.join(", ").toUpperCase()}) : t("formats.stillsOnly");
     for (const id of ["pitch", "opacity", "split", "seek"]) setTrack(byId(id));
     invalidate();
   }
@@ -451,7 +461,12 @@
       const r = await fetch("api-info",{cache:"no-store",redirect:"error",headers:{"Accept-Language":StudioI18n.language}});
       if (!r.ok || !r.headers.get("content-type")?.includes("application/json")) return;
       const info = await r.json();
-      if (typeof info.token === "string" && info.token.length) token = info.token;
+      if (typeof info.token === "string" && info.token.length) {
+        token = info.token;
+        localFormats = info.apiVersion >= 2 ? videoFormats.filter(f => info.videoFormats?.includes(f)) : ["mp4"];
+        localSizes = info.apiVersion >= 2 ? videoSizes.filter(size => info.videoSizes?.includes(size)) : ["source"];
+        if (dialog.open && !exportJob) configureExport();
+      }
     } catch { /* Native imports work without a local server. */ }
     finally {syncUI();}
   })();
@@ -480,7 +495,12 @@
     const r = await fetch("convert?" + q,{method:"POST",body:file,headers:{"X-Studio-Token":token, "Accept-Language":StudioI18n.language},signal,redirect:"error"});
     if (!r.ok) throw studioError(await errorMessage(r,"conversionFailed"));
     const blob = await r.blob();
-    return fromBlob(blob,[blob.type.startsWith("video/")],signal);
+    const converted = await fromBlob(blob,[blob.type.startsWith("video/")],signal);
+    if (converted.video) {
+      const originalSize = ["Width", "Height"].map(axis => Number(r.headers.get("X-Studio-Source-" + axis)));
+      if (originalSize.every(n => Number.isSafeInteger(n) && n > 0)) converted.originalSize = originalSize;
+    }
+    return converted;
   }
   async function fromDemo(signal, sample) {
     if (sample === "shark") {
@@ -503,6 +523,7 @@
   async function importSource(file = null, sample = "clifford") {
     pendingImport?.abort();
     exportJob?.abort();
+    if (dialog.open) dialog.close();
     const task = new AbortController();
     pendingImport = task;
     syncUI();
@@ -532,10 +553,10 @@
     a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url),30000);
   }
-  function exportName(item, ext, variant, shape) {
+  function exportName(item, ext, variant, shape, resolution = "") {
     const stem = item.demo === "shark" ? "Rekin-ASCII" : item.demo ? "Clifford" : item.name.replace(/\.[^./]+$/,"");
     const suffix = variant !== "source" && shape !== "square" ? "-" + shape : "";
-    return stem + "-" + variant + suffix + "." + ext;
+    return stem + "-" + variant + suffix + (resolution ? "-" + resolution : "") + "." + ext;
   }
   byId("saveFrame").addEventListener("click", () => {
     if (!active || active.element.seeking) return;
@@ -548,37 +569,159 @@
       },"image/png");
     } catch { setStatus("frameSaveFailed",true); }
   });
-  byId("saveFilm").addEventListener("click", async () => {
-    if (!active?.video || !token || exportJob) return;
+  function availableFormats() {
+    return videoFormats.filter(format => localFormats.includes(format) || browserFormats.includes(format));
+  }
+
+  function outputDimensions(item, size, format) {
+    const [w, h] = item.originalSize && useLocalEncoder(format, size) ? item.originalSize : dimensions(item.element);
+    const cap = size === "source" || size === "half" ? 1920 : Number(size);
+    const scale = Math.min(1, cap / Math.max(w,h)) * (size === "half" ? .5 : 1);
+    const even = n => Math.max(2, Math.min(2 * Math.floor(n / 2), 2 * Math.round(n * scale / 2)));
+    return [even(w), even(h)];
+  }
+
+  function useLocalEncoder(format, size) {
+    return localFormats.includes(format) && localSizes.includes(size);
+  }
+
+  function configureExport() {
+    if (!active?.video) return;
+    const formats = availableFormats();
+    const fileFormat = byId("exportFormat");
+    const resolution = byId("exportSize");
+    fileFormat.replaceChildren(...formats.map(fmt => new Option(fmt.toUpperCase(), fmt)));
+    fileFormat.value = formats.includes(chosenFormat) ? chosenFormat : formats[0] || "";
+    const fmt = fileFormat.value;
+    const sizes = browserFormats.includes(fmt) ? videoSizes : localSizes;
+    const choices = [];
+    const seen = new Set();
+    for (const size of sizes) {
+      const [width, height] = outputDimensions(active, size, fmt);
+      const pixels = width + " × " + height;
+      if (seen.has(pixels)) continue;
+      seen.add(pixels);
+      const tag = size === "source" ? t("export.max") : size === "half" ? t("export.half") : "";
+      choices.push({size, width, text: pixels + (tag ? " · " + tag : "")});
+    }
+    choices.sort((a,b) => b.width - a.width);
+    const canExport = Boolean(fmt) && choices.length > 0 && dimensions(active.element).every(n => n >= 2);
+    resolution.replaceChildren(...choices.map(option => new Option(option.text, option.size)));
+    resolution.value = choices.some(o => o.size === chosenSize) ? chosenSize : choices[0]?.size || "";
+    fileFormat.disabled = resolution.disabled = byId("startExport").disabled = !canExport || !!exportJob;
+    byId("exportSource").textContent = byId("fileName").textContent + " · " + clock(active.element.duration);
+    byId("exportSummary").hidden = !canExport;
+    byId("exportSummary").textContent = t("export.summary", {
+      filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
+      shape: t("shape." + prefs.shape), opacity: byId("opacity").value
+    });
+    const method = !fmt ? "export.unavailable" : !canExport ? "export.tooSmall"
+      : useLocalEncoder(fmt, resolution.value) ? "export.local" : "export.browser";
+    byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
+    byId("exportSetup").hidden = method !== "export.unavailable";
+  }
+
+  function showExportError(message) {
+    byId("exportError").textContent = t(message);
+    byId("exportError").hidden = !message;
+  }
+  byId("saveFilm").addEventListener("click", () => {
+    if (!active?.video || exportJob) return;
+    configureExport();
+    showExportError("");
+    byId("exportActivity").hidden = true;
+    dialog.showModal();
+  });
+  byId("exportFormat").addEventListener("change", event => {
+    chosenFormat = event.target.value;
+    showExportError("");
+    configureExport();
+  });
+  byId("exportSize").addEventListener("change", event => {
+    chosenSize = event.target.value;
+    showExportError("");
+    configureExport();
+  });
+  function cancelExport() {
+    exportJob?.abort();
+    dialog.close();
+    if (!exportJob) byId("saveFilm").focus({preventScroll:true});
+  }
+  byId("cancelExport").addEventListener("click", cancelExport);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); cancelExport(); });
+
+  async function renderLocally(item, settings, signal) {
+    const {variant, shape, palette, pitch, opacity, format, size, colors, lumaKey} = settings;
+    const params = new URLSearchParams({
+      name: item.file?.name || (item.demo === "shark" ? "Rekin-ASCII.mp4" : "Clifford.mp4"),
+      variant, shape, palette, pitch, opacity, format, size
+    });
+    if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
+    if (item.demo) params.set("demo",item.demo === "shark" ? "shark" : "1");
+    if (lumaKey !== null) params.set("lumaKey", String(lumaKey));
+    const r = await fetch("render?" + params, {
+      method:"POST", headers:{"X-Studio-Token": token, "Accept-Language": StudioI18n.language},
+      body: item.file || null, signal, redirect:"error"
+    });
+    if (!r.ok) throw studioError(await errorMessage(r,"export.failed"));
+    const blob = await r.blob();
+    if (!blob.size || !blob.type.startsWith("video/")) throw studioError("videoMissing");
+    return blob;
+  }
+
+  byId("exportForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!active?.video || exportJob || byId("startExport").disabled) return;
     const item = active;
     const variant = selected("variant");
-    const shape = prefs.shape;
+    const format = byId("exportFormat").value;
+    const size = byId("exportSize").value;
+    const [width, height] = outputDimensions(item, size, format);
+    const settings = {variant, shape: prefs.shape, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
+      opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
+      format, size, width, height};
     const task = new AbortController();
     exportJob = task;
+    const local = useLocalEncoder(format, size);
+    const resumePreview = !item.element.paused && !item.element.ended;
+    if (resumePreview) item.element.pause();
+    const progress = byId("exportProgress");
+    if (local) progress.removeAttribute("value");
+    else progress.value = 0;
+    byId("exportActivity").hidden = false;
+    byId("exportActivityText").textContent = t("export.working");
+    showExportError("");
+    setStatus("");
+    configureExport();
     syncUI();
-    active.element.pause();
-    setStatus("exportingFilm");
     try {
-      const {palette, colors} = paletteFor(variant);
-      const params = new URLSearchParams({
-        name: item.file?.name || (item.demo === "shark" ? "Rekin-ASCII.mp4" : "Clifford.mp4"),
-        variant, palette, shape,
-        pitch: byId("pitch").value,
-        opacity: String(byId("opacity").valueAsNumber / 100)
-      });
-      if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
-      if (item.demo) params.set("demo",item.demo === "shark" ? "shark" : "1");
-      if (byId("lumaKey").checked) params.set("lumaKey","0.08");
-      const r = await fetch("render?" + params,{method:"POST",headers:{"X-Studio-Token":token, "Accept-Language":StudioI18n.language},body:item.file || null,signal:task.signal,redirect:"error"});
-      if (!r.ok) throw studioError(await errorMessage(r,"mp4Failed"));
-      const blob = await r.blob();
+      const blob = local ? await renderLocally(item, settings, task.signal)
+        : await window.BrowserVideoExport.render({...settings, sourceUrl: item.element.currentSrc || item.element.src,
+          signal: task.signal, onProgress(fraction) {
+            if (task.signal.aborted) return;
+            progress.value = fraction;
+            byId("exportActivityText").textContent = Math.round(fraction * 100) + "%";
+          }});
       task.signal.throwIfAborted();
-      if (!blob.size || !blob.type.startsWith("video/")) throw studioError("videoMissing");
-      download(blob,exportName(item,"mp4",variant,shape));
-      setStatus("mp4Ready");
-    } catch(error) {
-      if (!task.signal.aborted) setStatus(error.studioMessage || "mp4Failed",true);
-    } finally { if (exportJob === task) exportJob = null; syncUI(); }
+      download(blob, exportName(item, format, variant, settings.shape, size === "source" ? "" : width + "x" + height));
+      dialog.close();
+      setStatus("export.ready");
+    } catch (error) {
+      if (!task.signal.aborted) showExportError(error.studioMessage || "export.failed");
+    } finally {
+      if (exportJob === task) {
+        exportJob = null;
+        byId("exportActivity").hidden = true;
+        if (dialog.open) configureExport();
+        syncUI();
+        if (!pendingImport && active === item) {
+          if (resumePreview && !document.hidden) item.element.play().catch(() => timeline());
+          if (!dialog.open && (document.activeElement === document.body || dialog.contains(document.activeElement))) {
+            byId("saveFilm").focus({preventScroll:true});
+          }
+        }
+      }
+    }
   });
 
   byId("themeToggle").addEventListener("click",()=>{
@@ -658,6 +801,7 @@
     showSourceInfo();
     setStage(stageMessage);
     byId("status").textContent = t(statusMessage);
+    if (dialog.open && !exportJob) configureExport();
     syncUI();
     timeline();
   });

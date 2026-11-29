@@ -42,6 +42,29 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
     return "linear-gradient(90deg, " + bands.join(", ") + ")";
   }
 
+  function printInks(card, colors) {
+    card.style.setProperty("--tape-colours", ribbon(colors));
+    for (let plate = 0; plate < 4; plate++) {
+      const sample = Math.round((colors.length - 1) * plate / 3);
+      card.style.setProperty("--plate-" + plate, colors[sample]);
+    }
+  }
+
+  function printSavedCover(card, id) {
+    // The permanent ID selects a design and its framing. Renaming the tape preserves both.
+    const motifs = ["folds", "island", "eclipse", "loop"];
+    let seed = 2166136261;
+    for (const letter of id) seed = Math.imul(seed ^ letter.charCodeAt(0), 16777619) >>> 0;
+    const image = card.querySelector(".tape-art use");
+    image.setAttribute("href", "#cover-" + motifs[seed % motifs.length]);
+    const direction = (seed & 256) ? 1 : -1;
+    const tilt = ((seed >>> 10) % 11) - 5;
+    const zoom = 1.06 + ((seed >>> 15) % 11) / 100;
+    const offset = ((seed >>> 20) % 19) - 9;
+    image.setAttribute("transform",
+      `translate(${120 + offset} 56) rotate(${tilt}) scale(${zoom * direction} ${zoom}) translate(-120 -56)`);
+  }
+
   function editedColors() {
     if (state.palette === "matuzale") return stockColors;
     return entries.get(state.palette)?.colors || state.colors;
@@ -73,11 +96,12 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
         card.dataset.bank = "saved";
         card.querySelector(".tape-title").removeAttribute("data-i18n");
         card.querySelector("input").value = tape.id;
+        printSavedCover(card, tape.id);
         namedCards.set(tape.id, card);
       }
       const title = card.querySelector(".tape-title");
       if (title.textContent !== tape.name) title.textContent = tape.name;
-      card.style.setProperty("--tape-colours", ribbon(tape.colors));
+      printInks(card, tape.colors);
       if (previous.nextElementSibling !== card) previous.after(card);
       previous = card;
     }
@@ -242,7 +266,7 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
     const samples = {auto: autoColors, reference, source: rgb, matuzale: stockColors, custom: state.colors};
     for (const radio of builtin) {
       radio.checked = radio.value === palette;
-      radio.parentNode.style.setProperty("--tape-colours", ribbon(samples[radio.value]));
+      printInks(radio.parentNode, samples[radio.value]);
     }
     const named = namedCards.get(palette);
     if (named) named.querySelector("input").checked = true;
