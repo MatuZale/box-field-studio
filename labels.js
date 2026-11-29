@@ -105,6 +105,7 @@ window.StudioLabels = {
   "clip.resetHint": ["Restore the full clip and turn off the loop", "Przywróć pełny zakres i wyłącz pętlę"],
   "export.fullRange": ["Full video · {duration}", "Cały film · {duration}"],
   "export.fullUnknown": ["Full video", "Cały film"],
+  "export.browserShort": ["Keep this tab visible. Browser encoders can add extra frames to very short cuts. Use local Studio for precise sound and timing.", "Pozostaw tę kartę na ekranie. Przy tak krótkim cięciu przeglądarka może dopisać kilka klatek. Do precyzyjnego zapisu obrazu i dźwięku użyj lokalnego Studia."],
   "export.unknownDuration": ["This browser could not read the clip length. Open local Studio to export this video.", "Przeglądarka nie mogła odczytać długości filmu. Otwórz lokalne Studio, aby go wyeksportować."],
   "export.updateForTrim": ["Restart the current version of local Studio to export an IN/OUT range, or reset the range to save the full video.", "Uruchom ponownie aktualną wersję lokalnego Studia, aby zapisać zakres IN/OUT, lub zresetuj zakres, aby zapisać cały film."],
   "export.selectedRange": ["From {start} to {end} · Duration {duration}", "Od {start} do {end} · Długość {duration}"],

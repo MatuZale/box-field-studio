@@ -20,6 +20,8 @@ On the public site, your browser reads the selected file on your device. Importe
 2. Press **Loop** to play from IN and repeat the shot. Switch between stock or saved colour tapes as it plays. Both markers stay in place. Press **Loop** again for normal playback with the same selection.
 3. Choose **Save video**. The export window shows IN, OUT and the length. The download contains one pass of the selection with your current tape and filter. **Reset** restores full-length export. Opening another file starts a fresh range.
 
+For cuts shorter than a tenth of a second, use the local FFmpeg edition when exact timing or a brief sound matters. Browser encoders can add several frames of padding to such a short recording.
+
 ## Save and reuse colour tapes
 
 Enter a **Tape name** and choose **Save tape**. Each cassette gets a printed VHS-style cover in your colours and a stripe for every swatch, in order from shadows to highlights. Renaming a tape keeps its cover. Switch between **Tape** and **Paper** to see the dark and light print treatments. The swatches you apply to your footage stay true to your palette in either theme.

@@ -312,7 +312,9 @@ window.BrowserVideoExport = (() => {
       paint(stills?.first || video,start);
       startedAt=performance.now();
       recorder.start();
-      if (buffer) playSlice(.045);
+      // A very short tone can finish before the native MP4 recorder accepts
+      // its first audio packet. Give it a brief silent lead on these cuts.
+      if (buffer) playSlice(format==='mp4' && Math.round(length*1000)<100 ? .12 : .045);
       else openAudioUntilOut();
       paint(stills?.first || video,start);
       track.requestFrame?.();

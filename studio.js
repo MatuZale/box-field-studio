@@ -636,12 +636,14 @@
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
     });
+    const range = clipRange.selection();
     let method = local ? "export.local" : "export.browser";
-    if (!fmt) method = localFormats.length && clipRange.selection() && !localTrim ? "export.updateForTrim" : "export.unavailable";
+    if (!fmt) method = localFormats.length && range && !localTrim ? "export.updateForTrim" : "export.unavailable";
     else if (!knownDuration && !local) method = "export.unknownDuration";
     else if (!canExport) method = "export.tooSmall";
+    else if (!local && range && Math.round((range.endTime - range.startTime) * 1000) < 100) method = "export.browserShort";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
-    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.unknownDuration"].includes(method);
+    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.unknownDuration", "export.browserShort"].includes(method);
   }
 
   function showExportError(message) {
