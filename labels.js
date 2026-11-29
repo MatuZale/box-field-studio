@@ -170,7 +170,7 @@ window.StudioLabels = {
   "export.unavailable": ["Video encoding is unavailable here. Open local Studio to export this clip.", "Kodowanie wideo jest tutaj niedostępne. Otwórz lokalne Studio, aby zapisać film."],
   "export.summary": ["{filter} · {shape} · {opacity}% opacity. Includes source audio when available.", "{filter} · {shape} · krycie {opacity}%. Z dźwiękiem źródłowym, jeśli jest dostępny."],
   "export.activeTape": ["The video uses “{tape}”. A saved PNG includes both sides of the comparison.", "Film zostanie zapisany z kasetą „{tape}”. Kadr PNG zawiera obie strony porównania."],
-  "export.working": ["Rendering the video…", "Trwa zapis filmu…"],
+  "export.working": ["Exporting…", "Eksportowanie…"],
   "export.ready": ["Your exported video is ready.", "Wyeksportowany film jest gotowy."],
   "export.failed": ["Could not finish this export. Try a smaller resolution or another format.", "Nie udało się ukończyć eksportu. Spróbuj wybrać mniejszą rozdzielczość lub inny format."],
   "export.tooSmall": ["This video is too small for an even-sized output frame.", "Ten film jest zbyt mały, aby zapisać kadr o parzystych wymiarach."],

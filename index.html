@@ -8,16 +8,17 @@
 <meta name="description" content="A local photo and video editor by Tomasz Młynik. Compare fixed and merging cells, choose a shape and edit a tape of 1–12 colours.">
 <title>Box Field Studio · Matuzale</title>
 <link rel="icon" type="image/svg+xml" href="assets/matuzale-rekin.svg">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 <script defer src="grading.js?v=9"></script>
 <script defer src="filters.js?v=9"></script>
-<script defer src="labels.js?v=9"></script>
+<script defer src="labels.js?v=10"></script>
 <script defer src="i18n.js?v=5"></script>
-<script defer src="tape-editor.js?v=9"></script>
+<script defer src="tape-editor.js?v=10"></script>
 <script defer src="browser-export.js?v=9"></script>
 <script defer src="clip-range.js?v=6"></script>
 <script defer src="grade-panel.js?v=9"></script>
-<script defer src="studio.js?v=9"></script>
+<script defer src="export-orb.js?v=1"></script>
+<script defer src="studio.js?v=10"></script>
 </head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -156,6 +157,7 @@
   <span class="split-grip" aria-hidden="true"><svg viewBox="0 0 32 20"><path d="m9 6-4 4 4 4m14-8 4 4-4 4M16 3v14"/></svg></span>
   <div class="split-tags" id="splitTags" hidden><div class="split-side"><span id="leftName" dir="auto"></span></div><div class="split-side"><span id="rightName" dir="auto"></span></div></div></div>
 <div class="stage-note" id="stageNote">Loading the attractor…</div><div id="dragHint" hidden data-i18n="preview.drop">Drop a photo or video</div>
+<div id="frameActivity" hidden></div>
 </div>
 <div id="clipRange" hidden>
   <div class="transport">
@@ -427,7 +429,13 @@
     <p id="exportTapeNote" hidden></p>
     <p id="exportMethod"></p>
     <a id="exportSetup" href="https://github.com/MatuZale/box-field-studio#run-locally" target="_blank" rel="noopener noreferrer" data-i18n="file.setup" hidden>Local setup</a>
-    <div id="exportActivity" hidden><progress id="exportProgress" max="1" aria-labelledby="exportActivityText"></progress><span id="exportActivityText"></span></div>
+    <div id="exportActivity" hidden>
+      <div id="exportIndicator" class="export-indicator" role="status">
+        <canvas id="exportOrb" width="128" height="128" aria-hidden="true"></canvas>
+        <span id="exportActivityText" data-i18n="export.working">Exporting…</span>
+      </div>
+      <div class="export-meter"><progress id="exportProgress" max="1" aria-labelledby="exportActivityText"></progress><span id="exportPercent" aria-hidden="true"></span></div>
+    </div>
     <p role="alert" id="exportError" hidden></p>
     <div class="export-actions"><button type="button" id="cancelExport" data-i18n="bank.cancel">Cancel</button><button type="submit" id="startExport" data-i18n="export.start">Export video</button></div>
   </form>

@@ -70,6 +70,8 @@ Open **Supported formats** below the preview to see what you can import and whic
 
 To export, choose **Save video**, check the time range, select **File format** and **Resolution**, then choose **Export video**. The default range covers the whole clip. The film uses the selected filter, shape, colours and opacity, with source audio when available. The menu shows the actual output dimensions in the orientation of your clip. For a 1920 × 1080 source you can choose 1920 × 1080, 1280 × 720, 960 × 540 or 854 × 480. A portrait clip gets portrait dimensions. Smaller sources keep their size.
 
+During export, the orb takes its glow from the first swatch of the active tape. A highlight sweeps across **Exporting…** in English or **Eksportowanie…** in Polish. The indicator stays still when your system requests reduced motion.
+
 On the public site, keep Studio visible until the download begins. Recording takes about as long as the selection and targets up to 30 fps, depending on the device and source. The browser can add a few frames of padding. You can cancel from the export window. For frame-by-frame rendering, the local helper supports up to 60 fps. Both editions support video up to 1920 px on the long edge.
 
 ## Run locally

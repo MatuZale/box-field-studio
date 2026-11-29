@@ -19,6 +19,7 @@
   let active = null;
   let pendingImport = null;
   let exportJob = null;
+  let savingFrame = false;
   let token = null;
   let localFormats = [];
   let localSizes = [];
@@ -29,6 +30,7 @@
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
   const dialog = byId("exportDialog");
+  const exportOrb = window.BoxFieldExportOrb?.create(byId("exportOrb"));
   const clipRange = window.createClipRange({
     onChange: syncUI,
     onPlaybackError: () => setStatus("playbackFailed", true)
@@ -410,8 +412,8 @@
     byId("pitchValue").value = byId("pitch").value + " px";
     byId("opacityValue").value = byId("opacity").value + "%";
     syncDivider();
-    byId("saveFrame").disabled = !active;
-    byId("saveFilm").disabled = !active?.video || !!exportJob || !!pendingImport;
+    byId("saveFrame").disabled = !active || savingFrame || !!exportJob;
+    byId("saveFilm").disabled = !active?.video || savingFrame || !!exportJob || !!pendingImport;
     byId("saveFilm").title = t(active?.video ? "exportTip" : "export.sourceNeeded");
     const formats = availableFormats();
     byId("availableFormats").textContent = formats.length
@@ -699,16 +701,34 @@
     const cut = range ? "-in" + range.startTime.toFixed(2) + "-out" + range.endTime.toFixed(2) : "";
     return stem + "-" + variant + suffix + cut + (resolution ? "-" + resolution : "") + "." + ext;
   }
-  byId("saveFrame").addEventListener("click", () => {
-    if (!active || active.element.seeking) return;
+  function showExportActivity(host, variant) {
+    const tape = prefs.palette === "auto" ? paletteFor(variant).palette : prefs.palette;
+    host.prepend(byId("exportIndicator"));
+    host.hidden = false;
+    exportOrb?.start(tapeEditor.accentFor(tape));
+  }
+  function hideExportActivity(host) {
+    host.hidden = true;
+    exportOrb?.stop();
+  }
+  byId("saveFrame").addEventListener("click", async () => {
+    if (!active || active.element.seeking || savingFrame || exportJob) return;
+    savingFrame = true;
+    const activity = byId("frameActivity");
     try {
+      showExportActivity(activity, selected("variant"));
+      byId("saveFrame").disabled = byId("saveFilm").disabled = true;
       draw();
       const name = exportName(active,"png",selected("view") === "filter" ? selected("variant") : selected("view"),prefs.shape);
-      preview.toBlob(blob => {
-        if (blob) download(blob,name);
-        else setStatus("pngFailed",true);
-      },"image/png");
+      const blob = await new Promise(resolve => preview.toBlob(resolve, "image/png"));
+      if (blob) download(blob, name);
+      else setStatus("pngFailed", true);
     } catch { setStatus("frameSaveFailed",true); }
+    finally {
+      savingFrame = false;
+      hideExportActivity(activity);
+      syncUI();
+    }
   });
   function nativeSupportsSettings() {
     return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current)
@@ -790,7 +810,7 @@
     byId("exportError").hidden = !message;
   }
   byId("saveFilm").addEventListener("click", () => {
-    if (!active?.video || exportJob) return;
+    if (!active?.video || exportJob || savingFrame) return;
     configureExport();
     showExportError("");
     byId("exportActivity").hidden = true;
@@ -842,7 +862,7 @@
 
   byId("exportForm").addEventListener("submit", async event => {
     event.preventDefault();
-    if (!active?.video || exportJob || byId("startExport").disabled) return;
+    if (!active?.video || exportJob || savingFrame || byId("startExport").disabled) return;
     const item = active;
     const variant = selected("variant");
     const format = byId("exportFormat").value;
@@ -860,19 +880,22 @@
     const progress = byId("exportProgress");
     if (local) progress.removeAttribute("value");
     else progress.value = 0;
-    byId("exportActivity").hidden = false;
-    byId("exportActivityText").textContent = t("export.working");
+    const activity = byId("exportActivity");
+    const percent = byId("exportPercent");
+    percent.hidden = local;
+    percent.textContent = local ? "" : "0%";
     showExportError("");
     setStatus("");
     configureExport();
     syncUI();
     try {
+      showExportActivity(activity, variant);
       const blob = local ? await renderLocally(item, settings, task.signal)
         : await window.BrowserVideoExport.render({...settings, sourceUrl: item.element.currentSrc || item.element.src,
           signal: task.signal, onProgress(fraction) {
             if (task.signal.aborted) return;
             progress.value = fraction;
-            byId("exportActivityText").textContent = Math.round(fraction * 100) + "%";
+            percent.textContent = Math.round(fraction * 100) + "%";
           }});
       task.signal.throwIfAborted();
       download(blob, exportName(item, format, variant, settings.shape, size === "source" ? "" : width + "x" + height, range));
@@ -883,7 +906,7 @@
     } finally {
       if (exportJob === task) {
         exportJob = null;
-        byId("exportActivity").hidden = true;
+        hideExportActivity(activity);
         if (dialog.open) configureExport();
         syncUI();
         if (!pendingImport && active === item) {

@@ -31,7 +31,7 @@ DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin
 # Serve only the files used by the editor. Inputs and generated media live outside this tree.
 PUBLIC_FILES = (
     'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js', 'browser-export.js',
-    'clip-range.js', 'grading.js', 'grade-panel.js',
+    'clip-range.js', 'grading.js', 'grade-panel.js', 'export-orb.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -783,7 +783,7 @@ def matching_studio(port):
     connection = HTTPConnection('127.0.0.1', port, timeout=2)
     try:
         # An older process may already be serving the updated files from disk.
-        for path in ('/', '/grading.js'):
+        for path in ('/', '/grading.js', '/export-orb.js'):
             expected = ASSETS[path].read_bytes()
             connection.request('GET', path, headers={'Connection': 'close'})
             response = connection.getresponse()
