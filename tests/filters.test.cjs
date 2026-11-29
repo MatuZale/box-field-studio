@@ -25,14 +25,14 @@ function frame(width, height, samples, cols, rows, options, model = createModel(
   return { pixels, stats };
 }
 
-function squareFingerprint(variant, palette, shape) {
+function squareFingerprint(variant, palette, shape, numberMode) {
   const model = createModel(), hash = createHash('sha256');
   for (let t = 0; t < 4; t++) {
     const samples = grid(7, 5, (x, y) => {
       if (x < 4 && y < 4 && t % 3 === 0) return [190+x, 150+y, 185, 255];
       return [(71*x + 31*t) % 256, (103*y + 89*t) % 256, 107, (137*x + y + 37*t) % 256];
     });
-    const {pixels} = frame(117, 79, samples, 7, 5, {variant, palette, colors:stock, shape, time:t/60}, model);
+    const {pixels} = frame(117, 79, samples, 7, 5, {variant, palette, colors:stock, shape, numberMode, time:t/60}, model);
     hash.update(new Uint8Array(pixels.buffer));
   }
   return hash.digest('hex');
@@ -46,7 +46,59 @@ const fingerprints = {
 
 test('the original square is byte-identical across palettes and changing frames', () => {
   for (const variant of variants) for (const [palette, hash] of Object.entries(fingerprints[variant])) {
-    for (const shape of [undefined, 'square']) assert.equal(squareFingerprint(variant,palette,shape),hash);
+    for (const shape of [undefined, 'square']) {
+      assert.equal(squareFingerprint(variant,palette,shape),hash);
+      assert.equal(squareFingerprint(variant,palette,shape,'hybrid'),hash);
+    }
+  }
+});
+
+test('the compact always-on face resolves both digits with a gap on a small fixed cell', () => {
+  const render = numberMode => frame(9,9,Uint8Array.of(102,102,102,255),1,1,
+    {variant:'classic',palette:'source',numberMode}).pixels;
+  const plain=render('off'), numbered=render('always');
+  const rows=[];
+  for(let y=2;y<7;y++) {
+    let row='';
+    for(let x=1;x<8;x++) row+=plain[y*9+x]===numbered[y*9+x] ? '.' : '#';
+    rows.push(row);
+  }
+  assert.deepEqual(rows,['#.#.###','#.#.#.#','###.#.#','..#.#.#','..#.###']); // 40
+});
+
+test('label modes retain the shape footprints at tiny pitches and suppress hidden cells', () => {
+  for (const variant of variants) for (const shape of ['square',...shapes]) {
+    const opts={variant,shape,palette:'source',lumaKey:.08};
+    for (const size of [4,7,22]) {
+      const render=(rgba,numberMode)=>frame(size,size,Uint8Array.from(rgba),1,1,{...opts,numberMode});
+      const clear=render([175,185,195,0],'off').pixels;
+      const flat=render([175,185,195,255],'off'), regular=render([175,185,195,255],'hybrid');
+      const numbered=render([175,185,195,255],'always');
+      assert.deepEqual(numbered.stats,flat.stats);
+      assert.notDeepEqual(numbered.pixels,flat.pixels,variant+'/'+shape+'/'+size);
+      if(size===4) assert.deepEqual(regular.pixels,flat.pixels);
+      if(size===22) assert.notDeepEqual(regular.pixels,flat.pixels);
+      for(let pos=0;pos<clear.length;pos++){
+        if(flat.pixels[pos]===clear[pos]) assert.equal(numbered.pixels[pos],clear[pos]);
+      }
+      assert.deepEqual(render([175,185,195,0],'always').pixels,clear);
+      assert.deepEqual(render([0,0,0,255],'always').pixels,clear);
+    }
+  }
+});
+
+test('number visibility preserves merge history through a shape transition', () => {
+  const models=['off','always','hybrid'].map(()=>createModel());
+  const changing=createModel();
+  const states=['off','always','hybrid','off','always'];
+  const unified=grid(4,4,()=>[180,180,180,255]);
+  const split=grid(4,4,(x,y)=>(x+y)%2 ? [65,65,65,255] : [217,217,217,255]);
+  for(const [i,mode] of states.entries()){
+    const opts={variant:'merged',palette:'source',shape:'diamond',time:i/120};
+    const samples=i===0 || i===4 ? unified : split;
+    const references=['off','always','hybrid'].map((m,index)=>frame(48,48,samples,4,4,{...opts,numberMode:m},models[index]));
+    const actual=frame(48,48,samples,4,4,{...opts,numberMode:mode},changing);
+    assert.deepEqual(actual,references[['off','always','hybrid'].indexOf(mode)]);
   }
 });
 

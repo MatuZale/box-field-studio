@@ -411,5 +411,6 @@ window.createTapeEditor = function createTapeEditor({onChange, stockColors, onSa
     bank.classList.toggle("is-playing", playing);
   }
 
-  return {update, animate, setPlaying, stripeFor: id => ribbon(swatchColors(id))};
+  return {update, animate, setPlaying, startDraft: () => changeEditedColors([...editedColors()]),
+    stripeFor: id => ribbon(swatchColors(id))};
 };

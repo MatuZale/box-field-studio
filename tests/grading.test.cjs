@@ -34,6 +34,18 @@ test('exposure uses stops of linear light and channel contrast pivots through th
   }
 });
 
+test('alternating tape corrections retain both transforms while switching presets bounds the cache', () => {
+  const a = {red:59, saturation:121}, b = {red:-59, saturation:121};
+  const left = transform(a), right = transform(b);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(transform({...DEFAULTS, ...a}), left);
+    assert.equal(transform({...DEFAULTS, ...b}), right);
+  }
+  transform({exposure:-1.5});
+  transform({contrast:82});
+  assert.notEqual(transform(a), left);
+});
+
 test('saturation mixes in linear light, reaches monochrome and keeps grey samples neutral', () => {
   assert.deepEqual(transform({saturation: 0})(255, 0, 0), [127, 127, 127]);
   assert.deepEqual(transform({saturation: 0})(0, 255, 0), [220, 220, 220]);
@@ -126,4 +138,16 @@ test('canvas rendering and side-by-side tapes use the same corrected snapshot as
   }
   left.draw(ctx, first, opts);
   assert.deepEqual(ctx.pixels, paint(createModel(), first, opts).pixels);
+
+  const palette = {palette:'custom', colors:['#54396E','#F98172','#FFE6AD']};
+  const soft = {...opts, ...palette, grade:{red:-60, contrast:-45}};
+  const hard = {...opts, ...palette, grade:{red:60, contrast:45}};
+  for (const frame of [snapshots[0], snapshots[1], snapshots[0]]) {
+    left.drawSamples(ctx, frame, soft);
+    const leftPixels = ctx.pixels.slice();
+    right.drawSamples(ctx, frame, hard);
+    assert.deepEqual(leftPixels, paint(createModel(), frame.rgba, soft).pixels);
+    assert.deepEqual(ctx.pixels, paint(createModel(), frame.rgba, hard).pixels);
+    assert.notDeepEqual(ctx.pixels, leftPixels);
+  }
 });

@@ -1,6 +1,6 @@
 # Box Field Studio
 
-Turn a photo or video into a grid of numbered shapes. Compare fixed and merging cells on the same frame, change their shape and colours, and save the result. [Open Box Field Studio](https://matuzale.github.io/box-field-studio/)
+Turn a photo or video into a grid of shapes with optional numbers. Compare fixed and merging cells on the same frame, change their shape and colours, and save the result. [Open Box Field Studio](https://matuzale.github.io/box-field-studio/)
 
 ![The same Clifford frame in Baltic Dusk on the left and Coral Radio on the right, with the IN/OUT loop and tape selectors visible](docs/studio-preview.webp)
 
@@ -18,7 +18,7 @@ On the public site, your browser reads the selected file on your device. Importe
 
 Open **Colour lab** at the top of the settings pane. Start with **Source RGB** to see how the colours in your file respond. **Exposure** adjusts brightness in stops, **Contrast** shapes the shadows and highlights together, and **Saturation** runs from greyscale at 0% to double strength at 200%. Under **Channel contrast**, adjust red, green and blue separately. The curves show what each channel does to a ramp from black to white.
 
-The filter samples the adjusted colours before it assigns numbers, merges cells or maps them to a tape. With a custom tape, its swatches stay the colours you chose. The adjustments change where those colours appear. Both sides of a two-tape comparison use the same grade, and **Source** shows the original. Toggle **Apply grading** to compare the result on a paused frame or an IN/OUT loop. Your settings stay in this browser until you change or reset them.
+The filter samples the adjusted colours before it assigns numbers, merges cells or maps them to a tape. With a custom tape, its swatches stay the colours you chose. The adjustments change where those colours appear. **Source** shows the original. Toggle **Apply grading** to compare the result on a paused frame or an IN/OUT loop. Saving a tape captures all six sliders and remembers whether grading was enabled. Factory tapes, **Custom** and older tapes saved without grading use the working settings in your browser.
 
 The same controls apply to **Save PNG** and **Save video**, including a marked clip. For WebM, Studio requests VP9 first to preserve the tonal range in desktop video editors. It can also use VP8 on browsers that need it. [Open the Colour lab on the demo](https://matuzale.github.io/box-field-studio/#gradePanel)
 
@@ -34,9 +34,9 @@ For cuts shorter than a tenth of a second, use the local FFmpeg edition when exa
 
 ## Save and reuse colour tapes
 
-Enter a **Tape name** and choose **Save tape**. Each cassette gets a printed VHS-style cover in your colours and a stripe for every swatch, in order from shadows to highlights. Renaming a tape keeps its cover. Switch between **Tape** and **Paper** to see the dark and light print treatments. The swatches you apply to your footage stay true to your palette in either theme.
+To compare two grades of one palette, choose **Matuzale** or **Custom**, set **Contrast** to −30% and save the tape as **Soft**. With **Soft** selected, raise **Contrast** to +45%. Studio puts the edit in **Custom**. Save it as **Punch**, then pick **Soft** on the left and **Punch** on the right in **Compare → Two colour tapes**. Both sides play the same IN/OUT loop, each with its saved grade. Choose **Custom** on one side to audition further edits before saving.
 
-Editing a swatch on **Matuzale** or a saved tape copies its colours into **Custom**. Save the edited draft under a new name to keep both versions. You can also select a saved tape and choose **Save a copy** to duplicate it.
+Each cassette gets a printed VHS-style cover and a stripe for every swatch from shadows to highlights. Editing a swatch on **Matuzale** or a saved tape copies its colours into **Custom**. **Save a copy** duplicates the swatches and grading of a selected tape. Switch between **Tape** and **Paper** to see the dark and light covers.
 
 To rename a saved tape, select it, change **Tape name** and choose **Rename**. To remove it, select **Delete** and confirm with **Delete tape**.
 
@@ -45,6 +45,8 @@ Your draft and named tapes are stored on this device in the browser and site whe
 ## How the filters work
 
 Both filters sample the source on a regular square grid. Each cell carries a brightness value from **00** to **99**. The selected shape defines its outline. Its size also reflects coverage, so fading or transparent parts of the input leave space between shapes.
+
+Under **Cell numbers**, choose **Always** for numbers in every visible cell, **Off** for shapes alone or **Hybrid** for the original size-dependent lettering. Always scales the digits to fit small shapes. A larger **Grid spacing** makes the values easier to read. The choice applies to both tapes, your PNG and the exported video.
 
 | Filter | What happens on the grid |
 | --- | --- |
@@ -57,7 +59,7 @@ With **Merged cells**, the **Source RGB** tape also tests colour differences. Tw
 
 ## Supported media and export
 
-Open **Supported formats** below the preview to see what you can import and which export formats are available on your device.
+Open **Supported formats** below the preview to see what you can import and which export formats are available on your device. After an import, a status light above the image confirms the file name. If the file cannot be opened, Studio shows a reason and keeps the previous shot and its IN/OUT points.
 
 | Media | On the public site | With the local helper |
 | --- | --- | --- |

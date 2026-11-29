@@ -116,6 +116,34 @@
     glyphCache.set(key, result);
     return result;
   }
+  // At small pitches the regular font's counters and thin stems disappear.
+  // Two hand-hinted 3 × 5 figures and a one-column gutter fit a 7 × 5 label.
+  const compactDigits = [
+    0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111,
+    0b111_001_111_001_111, 0b101_101_111_001_001, 0b111_100_111_001_111,
+    0b111_100_111_101_111, 0b111_001_010_010_010, 0b111_101_111_101_111,
+    0b111_101_111_001_111
+  ];
+  const compactCache = new Map();
+  function compactGlyph(number, width, height) {
+    const key = (height * 8 + width) * 100 + number;
+    if (compactCache.has(key)) return compactCache.get(key);
+    const pair = [compactDigits[Math.floor(number / 10)], compactDigits[number % 10]];
+    const face = {width, xs:[], ys:[], alphas:[]};
+    // Area-sample the fitted bitmap so both digits contribute even below 7 px.
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const l = x * 7 / width, r = (x + 1) * 7 / width;
+      const t = y * 5 / height, b = (y + 1) * 5 / height;
+      let ink = 0;
+      for (let gy = Math.floor(t); gy < b; gy++) for (let gx = Math.floor(l); gx < r; gx++) {
+        if (gx === 3 || !(pair[gx < 3 ? 0 : 1] & (1 << (14 - 3 * gy - gx % 4)))) continue;
+        ink += (Math.min(r, gx + 1) - Math.max(l, gx)) * (Math.min(b, gy + 1) - Math.max(t, gy));
+      }
+      if (ink) { face.xs.push(x); face.ys.push(y); face.alphas.push(ink / ((r - l) * (b - t))); }
+    }
+    compactCache.set(key, face);
+    return face;
+  }
   function blend(a, b, t) {
     if (t >= .998) return b;
     const ar = a & 255, ag = a >>> 8 & 255, ab = a >>> 16 & 255;
@@ -203,6 +231,7 @@
     function reset() { previousTime = NaN; signature = ''; states.clear(); }
     function paint(pixels, width, height, samples, columns, rows, opts, sharedGradeCache) {
       const classic = opts.variant === 'classic';
+      const alwaysNumber = opts.numberMode === 'always';
       const shapeId = shapeIds.get(opts.shape);
       const palette = opts.palette || (classic ? 'source' : 'reference');
       const useSource = palette === 'source';
@@ -362,15 +391,23 @@
           } else if (alpha>.995) pixels.fill(color,start,end);
           else for (let k=start;k<end;k++) pixels[k]=blend(pixels[k],color,alpha);
         }
-        const fade=classic ? smooth((Math.sqrt(cover)-.72)/.16) : smooth((Math.sqrt(cover)-.47)/.3);
-        const gh=Math.round(span*(classic ? .34 : .31));
-        if (gh<3 || fade*alpha<.04) return;
+        if (opts.numberMode === 'off') return;
+        const fade=alwaysNumber ? cover : classic ? smooth((Math.sqrt(cover)-.72)/.16) : smooth((Math.sqrt(cover)-.47)/.3);
+        let gh=Math.round(span*(classic ? .34 : .31));
+        let smallFace;
+        if (alwaysNumber && gh<5) {
+          if (x1===x0 || y1===y0) return;
+          const fit=shapeId===2 ? .66 : shapeId ? .8 : .9;
+          const gw=Math.min(7,x1-x0,Math.max(1,Math.round(span*fit)));
+          gh=Math.min(5,y1-y0,Math.max(1,Math.round(gw*5/7)));
+          smallFace=compactGlyph(number,gw,gh);
+        } else if (gh<3 || (!alwaysNumber && fade*alpha<.04)) return;
         const ty=Math.round(cy-gh/2);
         const brightness=.2126*(color&255)+.7152*(color>>>8&255)+.0722*(color>>>16&255);
-        const ink = classic && brightness<128 ? packed(241,239,245) : packed(31,23,43);
+        const ink = (classic || alwaysNumber) && brightness<128 ? packed(241,239,245) : packed(31,23,43);
         function print(label, weight) {
           if (weight<.01) return;
-          const face=glyph(label,gh), tx=Math.round(cx-face.width/2);
+          const face=smallFace || glyph(label,gh), tx=Math.round(cx-face.width/2);
           for (let p=0;p<face.alphas.length;p++) {
             const xx=tx+face.xs[p], yy=ty+face.ys[p];
             if (xx<x0 || xx>=x1 || yy<y0 || yy>=y1) continue;
@@ -380,11 +417,13 @@
               const mx=xx-maskLeft, my=yy-maskTop;
               if (mx<0 || mx>=mask.w || my<0 || my>=mask.h) continue;
               opacity *= mask.coverage[my*mask.w+mx]/255;
+            } else if (alwaysNumber && softEdge) {
+              opacity *= (Math.min(xx+1,right)-Math.max(xx,left)) * (Math.min(yy+1,bottom)-Math.max(yy,top));
             }
             pixels[k]=blend(pixels[k],ink,opacity);
           }
         }
-        if (classic) {
+        if (classic && !alwaysNumber) {
           const value=Math.min(99,level.channels[j+3]*100), low=Math.floor(value);
           const frac=smooth((value-low-.34)/.32);
           print(low,1-frac); print(Math.min(99,low+1),frac);

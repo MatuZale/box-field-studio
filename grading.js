@@ -49,11 +49,13 @@
     return encoded;
   }
 
-  let lastTransform;
+  // Each side of the divider can reuse its own lookup tables across frames.
+  const transforms = [];
   function transform(input) {
     const values = normalize(input);
     const key = neutral(values) ? '' : keys.map(k => values[k]).join(',');
-    if (lastTransform && lastTransform.key === key) return lastTransform;
+    const cached = transforms.find(curve => curve.key === key);
+    if (cached) return cached;
 
     const gain = 2 ** values.exposure;
     const saturation = values.saturation / 100;
@@ -95,7 +97,8 @@
         destination[i + 3] = source[i + 3];
       }
     };
-    lastTransform = colour;
+    if (transforms.length === 2) transforms.shift();
+    transforms.push(colour);
     return colour;
   }
   const api = {DEFAULTS, normalize, isNeutral, transform};

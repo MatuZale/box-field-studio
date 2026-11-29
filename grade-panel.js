@@ -9,23 +9,23 @@ window.createGradePanel = function createGradePanel({onChange, setTrack}) {
   const storageKey = "matuzale.box-field.grade.1";
   const sliders = new Map(Object.keys(BoxGrade.DEFAULTS).map(key =>
     [key, byId("grade" + key[0].toUpperCase() + key.slice(1))]));
-  let settings = BoxGrade.DEFAULTS;
-  let enabled = true;
-  let effective = null;
+  function gradeState(settings, enabled = true) {
+    const values = BoxGrade.normalize(settings);
+    return {settings: values, enabled, current: enabled && !BoxGrade.isNeutral(values) ? values : null};
+  }
+  let shared = gradeState();
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (saved) {
-      settings = BoxGrade.normalize(saved.settings);
-      enabled = saved.enabled !== false;
-    }
+    if (saved) shared = gradeState(saved.settings, saved.enabled !== false);
   } catch { /* Grading also works without browser storage. */ }
+  let displayed = shared;
 
   function drawCurve() {
     if (!panel.open) return;
     const ctx = canvas.getContext("2d");
     const {width, height} = canvas;
     const css = getComputedStyle(canvas);
-    const adjust = BoxGrade.transform(effective || BoxGrade.DEFAULTS);
+    const adjust = BoxGrade.transform(displayed.current || BoxGrade.DEFAULTS);
     const ramps = Array.from({length: 256}, (_, i) => adjust(i, i, i));
     const same = ramps.every(([r, g, b]) => r === g && g === b);
     ctx.clearRect(0, 0, width, height);
@@ -47,11 +47,11 @@ window.createGradePanel = function createGradePanel({onChange, setTrack}) {
   }
 
   function sync() {
+    const {settings, enabled, current} = displayed;
     const neutral = BoxGrade.isNeutral(settings);
-    effective = enabled && !neutral ? settings : null;
     enable.checked = enabled;
     reset.disabled = neutral && enabled;
-    byId("gradeIndicator").hidden = !effective;
+    byId("gradeIndicator").hidden = !current;
     for (const [key, slider] of sliders) {
       const value = settings[key];
       const sign = key !== "saturation" && value > 0 ? "+" : "";
@@ -65,31 +65,44 @@ window.createGradePanel = function createGradePanel({onChange, setTrack}) {
     drawCurve();
   }
 
+  function snapshot() {
+    return {settings: {...displayed.settings}, enabled: displayed.enabled};
+  }
   function persist() {
-    try { localStorage.setItem(storageKey, JSON.stringify({settings, enabled})); }
+    if (displayed !== shared) return;
+    try { localStorage.setItem(storageKey, JSON.stringify(snapshot())); }
     catch { /* Optional preference. */ }
   }
-  function changed() {
-    const previous = effective;
+  function selectTape(saved) {
+    displayed = saved ? gradeState(saved.settings, saved.enabled !== false) : shared;
     sync();
-    if (previous !== effective) onChange(Boolean(previous) !== Boolean(effective));
+  }
+  function adoptDraft() {
+    shared = displayed;
+    persist();
+  }
+  function edit(settings, enabled) {
+    const next = gradeState(settings, enabled);
+    const availabilityChanged = Boolean(displayed.current) !== Boolean(next.current);
+    if (displayed === shared) shared = next;
+    displayed = next;
+    sync();
+    onChange(availabilityChanged);
   }
   for (const [key, slider] of sliders) {
     slider.addEventListener("input", () => {
-      settings = BoxGrade.normalize({...settings, [key]: slider.valueAsNumber});
-      changed();
+      if (displayed.settings[key] !== slider.valueAsNumber) {
+        edit({...displayed.settings, [key]: slider.valueAsNumber}, displayed.enabled);
+      }
     });
     slider.addEventListener("change", persist);
   }
   enable.addEventListener("change", () => {
-    enabled = enable.checked;
-    changed();
+    if (displayed.enabled !== enable.checked) edit(displayed.settings, enable.checked);
     persist();
   });
   reset.addEventListener("click", () => {
-    settings = BoxGrade.DEFAULTS;
-    enabled = true;
-    changed();
+    edit(BoxGrade.DEFAULTS, true);
     persist();
   });
   panel.addEventListener("toggle", drawCurve);
@@ -99,5 +112,9 @@ window.createGradePanel = function createGradePanel({onChange, setTrack}) {
   window.addEventListener("hashchange", openLinkedPanel);
   openLinkedPanel();
   sync();
-  return {get current() { return effective; }, drawCurve, sync};
+  return {
+    get current() { return displayed.current; },
+    get sharedCurrent() { return shared.current; },
+    snapshot, selectTape, adoptDraft, drawCurve, sync
+  };
 };

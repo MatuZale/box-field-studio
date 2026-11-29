@@ -99,7 +99,7 @@ window.BrowserVideoExport = (() => {
     return new Blob([blob.slice(0,scaleOffset),duration,blob.slice(scaleOffset+7)],{type:blob.type});
   }
 
-  async function render({sourceUrl,width,height,variant,shape,palette,colors,pitch,lumaKey,opacity,grade,format,startTime,endTime,signal,onProgress}) {
+  async function render({sourceUrl,width,height,variant,shape,numberMode,palette,colors,pitch,lumaKey,opacity,grade,format,startTime,endTime,signal,onProgress}) {
     signal?.throwIfAborted();
     if (!formats().includes(format)) throw problem('unsupported');
     if (document.hidden) throw problem('hidden');
@@ -107,7 +107,7 @@ window.BrowserVideoExport = (() => {
     const start=startTime??0;
     if (!Number.isFinite(start) || start<0 ||
         (endTime!=null && (!Number.isFinite(endTime) || endTime<=start))) throw problem('range');
-    const options={variant,shape,palette,colors:colors && [...colors], lumaKey,grade,
+    const options={variant,shape,numberMode,palette,colors:colors && [...colors], lumaKey,grade,
       pitch:Math.max(4,pitch*Math.max(width,height)/1920)};
     const mix=Math.min(1,Math.max(0,opacity));
     const events=new AbortController();

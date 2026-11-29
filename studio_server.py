@@ -482,6 +482,7 @@ def measure_duration(path, folder, m, connected):
 def process(path, folder, params, render, connected, media=None):
     variant = params.get('variant', 'merged')
     shape = params.get('shape', 'square')
+    number_mode = params.get('numberMode', 'hybrid')
     palette = params.get('palette', 'source' if variant == 'classic' else 'reference')
     colors = params.get('colors')
     file_format = params.get('format', 'mp4') if render else 'mp4'
@@ -496,6 +497,8 @@ def process(path, folder, params, render, connected, media=None):
             raise StudioError('preset', 400)
         if shape not in ('square', 'circle', 'diamond', 'hexagon'):
             raise StudioError('shape', 400)
+        if number_mode not in ('hybrid', 'always', 'off'):
+            raise StudioError('parameter', 400, name='numberMode')
         if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
     m = media or probe(path, size)
@@ -559,6 +562,7 @@ def process(path, folder, params, render, connected, media=None):
             renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
                               '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
                               '--variant',variant, '--shape',shape, '--lumaKey',threshold, '--palette',palette,
+                              '--numberMode', number_mode,
                               *(['--grade', json.dumps(grade)] if grade else []),
                               *(['--colors', colors] if palette == 'custom' else [])],
                               stdin=dec.stdout, stdout=subprocess.PIPE)
@@ -604,6 +608,9 @@ class LocalServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # The launcher uses this revision to recognize the running helper's capabilities.
+    server_version = 'BoxFieldStudio/3'
+
     def log_message(self, *_):
         pass
 
@@ -693,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api-info':
             return self.message(200, {'token': self.server.token, 'apiVersion': 2,
                                       'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES,
-                                      'videoTrim': True, 'videoGrade': True})
+                                      'videoTrim': True, 'videoGrade': True, 'videoNumberMode': True})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])
@@ -721,8 +728,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(429, 'busy')
         try:
             fields = parse_qs(uri.query, keep_blank_values=True, max_num_fields=16)
-            if uri.path == '/render' and len(fields.get('grade', [])) > 1:
-                raise StudioError('parameter', 400, name='grade')
+            if uri.path == '/render':
+                for option in ('grade', 'numberMode'):
+                    if len(fields.get(option, [])) > 1:
+                        raise StudioError('parameter', 400, name=option)
             params = {k:v[0] for k,v in fields.items()}
             lengths = self.headers.get_all('Content-Length',[])
             if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,14}',lengths[0]) or self.headers.get('Transfer-Encoding'):
@@ -770,16 +779,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def matching_studio(port):
-    """Check the page and grading asset without requesting a local session token."""
+    """Match the running helper and its assets without requesting a session token."""
     connection = HTTPConnection('127.0.0.1', port, timeout=2)
     try:
-        # After an in-place update an older process can serve the new HTML from
-        # disk while its in-memory public file list still omits the Colour lab.
+        # An older process may already be serving the updated files from disk.
         for path in ('/', '/grading.js'):
             expected = ASSETS[path].read_bytes()
             connection.request('GET', path, headers={'Connection': 'close'})
             response = connection.getresponse()
             if (response.status != 200
+                    or response.getheader('Server', '').partition(' ')[0] != Handler.server_version
                     or (path == '/' and response.headers.get_content_type() != 'text/html')
                     or response.getheader('X-Content-Type-Options') != 'nosniff'
                     or response.getheader('Cross-Origin-Resource-Policy') != 'same-origin'

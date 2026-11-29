@@ -24,6 +24,7 @@
   let localSizes = [];
   let localTrim = false;
   let localGrade = false;
+  let localNumberMode = false;
   const browserFormats = window.BrowserVideoExport?.formats() || [];
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
@@ -49,10 +50,15 @@
   const presetNames = presetIds.flatMap(id => window.StudioLabels["bank." + id]);
   const defaultPair = {leftTape:"matuzale", rightTape:"reference"};
   const comparisonTapes = {...defaultPair};
-  const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square"};
+  const prefs = {theme:"tape", palette:"auto", colors:[...stockColors], shape:"square", numberMode:"hybrid"};
   let tapes = [];
   let listedTapes, listedLanguage;
   let namedTapes = new Map();
+
+  function setTapes(records) {
+    tapes = records;
+    namedTapes = new Map(records.map(tape => [tape.id, tape]));
+  }
 
   function validColors(colors) {
     return Array.isArray(colors) && colors.length >= 1 && colors.length <= 12 &&
@@ -70,13 +76,18 @@
       try { tape = JSON.parse(localStorage.getItem(key)); } catch { continue; }
       if (typeof tape?.name !== "string" || !tape.name.trim() || tape.name.length > 48 ||
           !validColors(tape.colors) || !Number.isFinite(tape.created)) continue;
-      result.push({id, name: tape.name, colors: tape.colors.map(c => c.toUpperCase()), created: tape.created});
+      const record = {id, name: tape.name, colors: tape.colors.map(c => c.toUpperCase()), created: tape.created};
+      const grade = tape.grade;
+      if (typeof grade?.enabled === "boolean" && grade.settings && typeof grade.settings === "object" && !Array.isArray(grade.settings)) {
+        record.grade = {settings: BoxGrade.normalize(grade.settings), enabled: grade.enabled};
+      }
+      result.push(record);
     }
     return result.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
   }
 
   try {
-    tapes = readTapes();
+    setTapes(readTapes());
     const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}");
     if (["tape","paper"].includes(saved.theme)) prefs.theme = saved.theme;
     if (presetIds.includes(saved.palette) || tapes.some(tape => tape.id === saved.palette)) {
@@ -85,6 +96,7 @@
       prefs.palette = "custom";
     }
     if (["square","circle","diamond","hexagon"].includes(saved.shape)) prefs.shape = saved.shape;
+    if (["always","off","hybrid"].includes(saved.numberMode)) prefs.numberMode = saved.numberMode;
     if (validColors(saved.colors)) prefs.colors = saved.colors.map(c => c.toUpperCase());
     for (const side of Object.keys(defaultPair)) {
       const id = localStorage.getItem(comparePrefix + side);
@@ -95,20 +107,22 @@
     try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch { /* Optional on file URLs. */ }
   }
   const gradePanel = window.createGradePanel({setTrack, onChange(availabilityChanged) {
-    for (const layer of layers) layer.key = null;
-    if (availabilityChanged) syncUI();
+    if (namedTapes.has(prefs.palette)) tapeEditor.startDraft();
+    else if (availabilityChanged) syncUI();
     else invalidate();
   }});
+  gradePanel.selectTape(namedTapes.get(prefs.palette)?.grade);
 
   // A separate entry per tape keeps a stale tab from replacing the whole collection.
   async function changeLibrary(action, id, name, colors) {
+    const grade = action === "save" ? gradePanel.snapshot() : null;
     function write() {
       const current = readTapes();
       const existing = current.find(tape => tape.id === id);
       if (action !== "save" && !existing) return "bank.missingTape";
       if (action === "delete") {
         localStorage.removeItem(tapePrefix + id);
-        tapes = current.filter(tape => tape.id !== id);
+        setTapes(current.filter(tape => tape.id !== id));
         if (prefs.palette === id) usePalette("custom");
         else syncUI();
         return null;
@@ -128,10 +142,10 @@
         const random = crypto.getRandomValues(new Uint8Array(16));
         const tapeId = "tape-" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("");
         const created = Math.max(Date.now(), (current.at(-1)?.created ?? 0) + 1);
-        tape = {id: tapeId, name: label, colors: [...colors], created};
+        tape = {id: tapeId, name: label, colors: [...colors], grade, created};
       }
       localStorage.setItem(tapePrefix + tape.id, JSON.stringify(tape));
-      tapes = action === "rename" ? current.map(item => item.id === id ? tape : item) : [...current, tape];
+      setTapes(action === "rename" ? current.map(item => item.id === id ? tape : item) : [...current, tape]);
       if (action === "save") usePalette(tape.id);
       else syncUI();
       return null;
@@ -143,9 +157,10 @@
   }
   window.addEventListener("storage", event => {
     if (event.key !== null && !event.key.startsWith(tapePrefix)) return;
-    try { tapes = readTapes(); } catch { return; }
-    if (!presetIds.includes(prefs.palette) && !tapes.some(tape => tape.id === prefs.palette)) {
-      prefs.palette = "custom";
+    try { setTapes(readTapes()); } catch { return; }
+    if (!presetIds.includes(prefs.palette)) {
+      if (!namedTapes.has(prefs.palette)) prefs.palette = "custom";
+      gradePanel.selectTape(namedTapes.get(prefs.palette)?.grade);
     }
     syncUI();
   });
@@ -159,11 +174,16 @@
     gradePanel.drawCurve();
   }
   function paletteFor(variant, id = prefs.palette) {
-    if (id === "matuzale") return {palette:"custom", colors:stockColors};
-    if (id === "custom") return {palette:"custom", colors:prefs.colors};
     const named = namedTapes.get(id);
-    if (named) return {palette:"custom", colors:named.colors};
-    return {palette:id === "auto" ? (variant === "classic" ? "source" : "reference") : id};
+    if (named?.grade) {
+      const {settings, enabled} = named.grade;
+      return {palette:"custom", colors:named.colors, grade:enabled && !BoxGrade.isNeutral(settings) ? settings : null};
+    }
+    const grade = gradePanel.sharedCurrent;
+    if (named) return {palette:"custom", colors:named.colors, grade};
+    if (id === "matuzale") return {palette:"custom", colors:stockColors, grade};
+    if (id === "custom") return {palette:"custom", colors:prefs.colors, grade};
+    return {palette:id === "auto" ? (variant === "classic" ? "source" : "reference") : id, grade};
   }
   const tapeEditor = window.createTapeEditor({
     stockColors, onChange: usePalette,
@@ -176,7 +196,6 @@
   }
   function syncTapeSelectors(visible) {
     if (listedTapes !== tapes || listedLanguage !== StudioI18n.language) {
-      namedTapes = new Map(tapes.map(tape => [tape.id, tape]));
       const ids = [...presetIds.filter(id => id !== "custom"), ...namedTapes.keys(), "custom"];
       for (const side of Object.keys(defaultPair)) {
         if (!ids.includes(comparisonTapes[side])) comparisonTapes[side] = defaultPair[side];
@@ -197,14 +216,18 @@
   }
   function usePalette(next, colors) {
     const tapeChanged = next !== prefs.palette;
+    if (tapeChanged) {
+      if (next === "custom" && colors && namedTapes.has(prefs.palette)) gradePanel.adoptDraft();
+      gradePanel.selectTape(namedTapes.get(next)?.grade);
+    }
     prefs.palette = next;
     if (colors) prefs.colors = colors.map(color => color.toUpperCase());
     persist();
     syncUI();
     if (tapeChanged) tapeEditor.animate();
   }
-  for (const radio of document.querySelectorAll('input[name="shape"]')) {
-    radio.checked = radio.value === prefs.shape;
+  for (const radio of document.querySelectorAll('input[name="shape"],input[name="numberMode"]')) {
+    radio.checked = radio.value === prefs[radio.name];
   }
   applyTheme();
 
@@ -212,6 +235,7 @@
     return document.querySelector('input[name="' + name + '"]:checked').value;
   }
   let statusMessage = "";
+  let importMessage = null;
   let stageMessage = initialShark ? "loadingShark" : "loadingClifford";
   function setStage(message) {
     stageMessage = message;
@@ -224,6 +248,17 @@
     status.textContent = text;
     status.classList.toggle("error", error);
     status.hidden = !text;
+  }
+  function showImportMessage(message) {
+    importMessage = message;
+    const notice = byId("importNotice");
+    notice.hidden = !message;
+    if (!message) return;
+    notice.dataset.state = message.state;
+    byId("importSignal").textContent = {ready:"✓", error:"!", loading:"…"}[message.state];
+    byId("importLabel").textContent = t(message.label);
+    byId("importName").textContent = message.name;
+    byId("importDetail").textContent = t(message.detail);
   }
   function studioError(message) {
     const error = new Error(t(message));
@@ -271,11 +306,13 @@
   function renderLayer(variant, color, layer = layers[variant === "classic" ? 0 : 1]) {
     const frame = frameForFilter();
     const lumaKey = byId("lumaKey").checked ? 0.08 : null;
-    const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, color.palette, ...(color.colors || [])].join("|");
+    const gradeKey = color.grade ? Object.values(color.grade).join(",") : "";
+    const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, prefs.numberMode,
+      color.palette, gradeKey, ...(color.colors || [])].join("|");
     if (layer.key !== key) {
       layer.renderer ??= BoxFilters.createRenderer();
-      layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, pitch:frame.pitch,
-        lumaKey, ...color, grade:gradePanel.current, time:frame.time});
+      layer.renderer.drawSamples(layer.ctx, frame.samples, {variant, shape:prefs.shape, numberMode:prefs.numberMode, pitch:frame.pitch,
+        lumaKey, ...color, time:frame.time});
       layer.key = key;
     }
     return layer.canvas;
@@ -359,6 +396,10 @@
     const tapePair = compare && pair === "tapes";
     tapeEditor.update({palette: prefs.palette, colors: prefs.colors, variant, both, tapes});
     syncTapeSelectors(tapePair);
+    byId("numberHint").textContent = t("numbers.hint." + prefs.numberMode);
+    const shelfTape = namedTapes.get(prefs.palette);
+    byId("gradeHint").textContent = shelfTape
+      ? t("grade.tapeHint", {name: shelfTape.name}) : t("grade.hint");
     byId("keySetting").hidden = !both && variant !== "classic";
     byId("comparison").hidden = !compare;
     byId("splitLine").hidden = !compare || !active;
@@ -555,6 +596,7 @@
         localSizes = info.apiVersion >= 2 ? videoSizes.filter(size => info.videoSizes?.includes(size)) : ["source"];
         localTrim = info.videoTrim === true;
         localGrade = info.videoGrade === true;
+        localNumberMode = info.videoNumberMode === true;
         if (dialog.open && !exportJob) configureExport();
       }
     } catch { /* Native imports work without a local server. */ }
@@ -571,16 +613,21 @@
     } catch { return otherwise; }
   }
   async function fromFile(file, signal) {
-    if (!file.size) throw studioError("emptyFile");
+    if (!file.size) throw studioError("import.empty");
+    const types = candidates(file);
     try {
-      return await fromBlob(file,candidates(file),signal);
-    } catch {
+      return await fromBlob(file,types,signal);
+    } catch (error) {
       signal.throwIfAborted();
       await apiReady;
       signal.throwIfAborted();
-      if (!token) throw studioError("localConverterNeeded");
+      if (!token) {
+        if (error.studioMessage === "mediaTimeout") throw studioError("import.timeout");
+        if (types.length !== 1) throw studioError("import.unknown");
+        throw studioError(types[0] ? "import.videoDecode" : "import.imageDecode");
+      }
     }
-    setStatus("converting");
+    showImportMessage({state:"loading", label:"converting", name:file.name});
     const q = new URLSearchParams({name:file.name});
     const r = await fetch("convert?" + q,{method:"POST",body:file,headers:{"X-Studio-Token":token, "Accept-Language":StudioI18n.language},signal,redirect:"error"});
     if (!r.ok) throw studioError(await errorMessage(r,"conversionFailed"));
@@ -617,15 +664,18 @@
     const task = new AbortController();
     pendingImport = task;
     syncUI();
-    setStatus(file ? "loadingFile" : sample === "shark" ? "loadingShark" : "loadingClifford");
+    setStatus();
+    showImportMessage(file ? {state:"loading", label:"loadingFile", name:file.name} : null);
     try {
       const item = file ? {...await fromFile(file,task.signal),name:file.name,file} : await fromDemo(task.signal,sample);
       if (task !== pendingImport || task.signal.aborted) { release(item); return; }
       adopt(item);
-      setStatus(item.message || "");
+      if (file) showImportMessage({state:"ready", label:item.video ? "import.video" : "import.photo", name:file.name});
+      else if (item.message) setStatus(item.message);
     } catch (error) {
-      if (task.signal.aborted) return;
-      setStatus(error.studioMessage || "fileOpenFailed",true);
+      if (task !== pendingImport || task.signal.aborted) return;
+      if (file) showImportMessage({state:"error", label:"import.failed", name:file.name, detail:error.studioMessage || "unreadable"});
+      else setStatus(error.studioMessage || "fileOpenFailed",true);
       if (!active) {
         byId("stageNote").hidden = false;
         setStage("chooseMedia");
@@ -661,7 +711,8 @@
     } catch { setStatus("frameSaveFailed",true); }
   });
   function nativeSupportsSettings() {
-    return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current);
+    return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current)
+      && (localNumberMode || prefs.numberMode === "hybrid");
   }
   function availableFormats() {
     const native = nativeSupportsSettings() ? localFormats : [];
@@ -717,18 +768,20 @@
     byId("exportSummary").textContent = t("export.summary", {
       filter: t(selected("variant") === "classic" ? "fixedCells" : "mergedCells"),
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
-    }) + (gradePanel.current ? " · " + t("grade.summary") : "");
+    }) + " · " + t("numbers.label") + " (" + t("numbers." + prefs.numberMode) + ")"
+      + (gradePanel.current ? " · " + t("grade.summary") : "");
     const range = clipRange.selection();
     let method = local ? "export.local" : "export.browser";
     if (!fmt) {
       method = "export.unavailable";
       if (localFormats.length && range && !localTrim) method = "export.updateForTrim";
       if (localFormats.length && gradePanel.current && !localGrade) method = "export.updateForGrade";
+      if (localFormats.length && prefs.numberMode !== "hybrid" && !localNumberMode) method = "numbers.updateHelper";
     } else if (!knownDuration && !local) method = "export.unknownDuration";
     else if (!canExport) method = "export.tooSmall";
     else if (!local && range && Math.round((range.endTime - range.startTime) * 1000) < 100) method = "export.browserShort";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
-    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.updateForGrade",
+    byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.updateForGrade", "numbers.updateHelper",
       "export.unknownDuration", "export.browserShort"].includes(method);
   }
 
@@ -769,6 +822,7 @@
     });
     if (colors) params.set("colors", colors.map(color => color.slice(1)).join(","));
     if (settings.grade) params.set("grade", JSON.stringify(settings.grade));
+    if (settings.numberMode !== "hybrid") params.set("numberMode", settings.numberMode);
     if (settings.startTime !== undefined) {
       params.set("start", String(settings.startTime));
       // A converted preview can end a fraction of a frame later than its source.
@@ -795,9 +849,9 @@
     const size = byId("exportSize").value;
     const [width, height] = outputDimensions(item, size, format);
     const range = clipRange.selection();
-    const settings = {variant, shape: prefs.shape, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
+    const settings = {variant, shape: prefs.shape, numberMode: prefs.numberMode, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
       opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
-      format, size, width, height, grade: gradePanel.current, ...range};
+      format, size, width, height, ...range};
     const task = new AbortController();
     exportJob = task;
     const local = useLocalEncoder(format, size);
@@ -886,10 +940,10 @@
       invalidate();
     });
   }
-  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="view"],#pair,#lumaKey,#pitch,#opacity')) {
+  for (const input of document.querySelectorAll('input[name="variant"],input[name="shape"],input[name="numberMode"],input[name="view"],#pair,#lumaKey,#pitch,#opacity')) {
     input.addEventListener("input",() => {
-      if (input.name === "shape" && input.checked) {
-        prefs.shape = input.value;
+      if (["shape", "numberMode"].includes(input.name) && input.checked) {
+        prefs[input.name] = input.value;
         persist();
       }
       if (input.id === "pitch") entryPitch = false;
@@ -931,6 +985,7 @@
     showSourceInfo();
     setStage(stageMessage);
     byId("status").textContent = t(statusMessage);
+    showImportMessage(importMessage);
     if (dialog.open && !exportJob) configureExport();
     syncUI();
     timeline();

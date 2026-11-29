@@ -48,7 +48,8 @@ class VideoExportTests(unittest.TestCase):
 
     def test_invalid_export_options_are_rejected_before_decoding(self):
         with tempfile.TemporaryDirectory() as folder:
-            for params, code in [({'format': 'gif'}, 'video_format'), ({'size': '4096'}, 'video_size')]:
+            for params, code in [({'format': 'gif'}, 'video_format'), ({'size': '4096'}, 'video_size'),
+                                 ({'numberMode': 'sometimes'}, 'parameter'), ({'numberMode': ''}, 'parameter')]:
                 with self.subTest(params=params), self.assertRaises(studio.StudioError) as err:
                     studio.process(Path(folder) / 'missing-input', Path(folder), params, True, lambda: True)
                 self.assertEqual((err.exception.status, err.exception.code), (400, code))
@@ -111,6 +112,41 @@ class VideoExportTests(unittest.TestCase):
                 self.assertLess(max(mono) - min(mono), 10)
             self.assertGreater(means(grey, last)[0], means(grey, 0)[0] + 20)
             self.assertEqual(render('0', {'red': 80, 'exposure': 1}), render('0'))
+
+    def test_number_modes_in_a_trimmed_movie(self):
+        try:
+            ffmpeg = studio.executable('ffmpeg')
+            studio.executable('node')
+            formats = studio.video_formats(ffmpeg)
+        except studio.StudioError:
+            self.skipTest('The local video tools are not installed')
+        if not formats:
+            self.skipTest('This installation has no supported video profiles')
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / 'grey-ramp.mkv'
+            width, height = 240, 96
+            frame = b''.join(bytes([x]) * 3 for x in range(width)) * height
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-s', f'{width}x{height}',
+                            '-framerate', '10', '-pix_fmt', 'rgb24', '-i', 'pipe:0', '-c:v', 'ffv1',
+                            str(source)], input=frame * 6, check=True, timeout=10)
+            for variant in ('classic', 'merged'):
+                with self.subTest(variant=variant):
+                    params = {'variant': variant, 'format': formats[0], 'palette': 'custom',
+                              'colors': '17152E,5ED0BF', 'grade': '{"contrast":-12}', 'pitch': '104',
+                              'lumaKey': '.08', 'start': '.1', 'end': '.4'}
+                    decoded = {}
+                    for mode in (None, 'hybrid', 'always', 'off'):
+                        if mode is not None:
+                            params['numberMode'] = mode
+                        out = studio.process(source, folder, params, True, lambda: True)
+                        decoded[mode] = subprocess.check_output(
+                            [ffmpeg, '-v', 'error', '-i', str(out), '-an', '-fps_mode', 'passthrough',
+                             '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], timeout=10)
+                        self.assertEqual(len(decoded[mode]), 3 * len(frame))
+                    self.assertEqual(decoded[None], decoded['hybrid'])
+                    self.assertEqual(len(set(decoded.values())), 3)
 
     def test_available_profiles_encode_a_real_miniature_movie(self):
         try:

@@ -2,7 +2,7 @@
 const {parseArgs} = require('node:util');
 const {createModel} = require('./filters.js');
 async function main() {
-  const names = ['width','height','fps','pitch','variant','shape','lumaKey','palette','colors','grade'];
+  const names = ['width','height','fps','pitch','variant','shape','lumaKey','palette','colors','grade','numberMode'];
   const {values} = parseArgs({options:Object.fromEntries(names.map(k=>[k,{type:'string'}]))});
   const w=Number(values.width), h=Number(values.height), pitch=Number(values.pitch), fps=Number(values.fps);
   if (![w,h].every(x=>Number.isInteger(x) && x>0 && x<=8192) || w*h>16777216 ||
@@ -13,6 +13,9 @@ async function main() {
   const palette=values.palette ?? (values.variant==='classic'?'source':'reference');
   if (!['source','reference','custom'].includes(palette)) throw Error('Nieznana paleta.');
   const shape = values.shape ?? 'square';
+  const numberMode = values.numberMode ?? 'hybrid';
+  if (!['hybrid','always','off'].includes(numberMode))
+    throw Error('Unknown number mode. / Nieznany tryb liczb.');
   if (!['square','circle','diamond','hexagon'].includes(shape))
     throw Error('Choose a square, circle, diamond or hexagon. / Wybierz kwadrat, koło, romb lub sześciokąt.');
   let colors;
@@ -32,7 +35,7 @@ async function main() {
       const bytes=Math.min(chunk.length-offset,input.length-used);
       chunk.copy(input,used,offset,offset+bytes); used+=bytes; offset+=bytes;
       if (used!==input.length) continue;
-      model.paint(pixels,w,h,input,cols,rows,{variant:values.variant,shape,palette,colors,lumaKey,grade,time:index++/fps});
+      model.paint(pixels,w,h,input,cols,rows,{variant:values.variant,shape,palette,colors,lumaKey,grade,numberMode,time:index++/fps});
       // Reuse the backing store only after the OS has consumed the frame.
       await new Promise((resolve,reject)=>process.stdout.write(out,err=>err?reject(err):resolve()));
       used=0;
