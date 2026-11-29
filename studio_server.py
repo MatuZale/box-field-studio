@@ -29,7 +29,7 @@ ASSET_DIR = STATIC / 'assets'
 DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin-ASCII.mp4'}
 # Serve only the files used by the editor. Inputs and generated media live outside this tree.
 PUBLIC_FILES = (
-    'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js',
+    'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -84,9 +84,12 @@ ERROR_TEXT = {
     'preset': (
         'Unknown filter variant or palette.',
         'Nieznany wariant filtra lub paleta.'),
+    'shape': (
+        'Choose a square, circle, diamond or hexagon.',
+        'Wybierz kwadrat, koło, romb lub sześciokąt.'),
     'colors': (
-        'The palette requires exactly five comma-separated RRGGBB colors.',
-        'Paleta wymaga dokładnie pięciu kolorów RRGGBB oddzielonych przecinkami.'),
+        'Use 1 to 12 comma-separated RRGGBB colours.',
+        'Podaj od 1 do 12 kolorów RRGGBB oddzielonych przecinkami.'),
     'host': (
         'Invalid server address.',
         'Nieprawidłowy adres serwera.'),
@@ -292,12 +295,15 @@ def watch(processes, out, connected):
 
 def process(path, folder, params, render, connected):
     variant = params.get('variant', 'merged')
+    shape = params.get('shape', 'square')
     palette = params.get('palette', 'source' if variant == 'classic' else 'reference')
     colors = params.get('colors')
     if render:
         if variant not in ('classic','merged') or palette not in ('source','reference','custom'):
             raise StudioError('preset', 400)
-        if (palette == 'custom' or colors is not None) and not re.fullmatch(r'(?:[0-9A-Fa-f]{6},){4}[0-9A-Fa-f]{6}', colors or ''):
+        if shape not in ('square', 'circle', 'diamond', 'hexagon'):
+            raise StudioError('shape', 400)
+        if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
     m = probe(path)
     out = folder / ('wynik.png' if m.still else 'wynik.mp4')
@@ -345,7 +351,7 @@ def process(path, folder, params, render, connected):
                         pass_fds=fds, stdout=subprocess.PIPE)
             renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
                               '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
-                              '--variant',variant, '--lumaKey',threshold, '--palette',palette,
+                              '--variant',variant, '--shape',shape, '--lumaKey',threshold, '--palette',palette,
                               *(['--colors', colors] if palette == 'custom' else [])],
                               stdin=dec.stdout, stdout=subprocess.PIPE)
             dec.stdout.close()

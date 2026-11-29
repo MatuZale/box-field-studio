@@ -19,18 +19,26 @@
   }
   const referenceTones = makeRamp(stops);
   const customPositions = [0, 25, 50, 75, 99];
+  const shapeIds = new Map([['circle', 1], ['diamond', 2], ['hexagon', 3]]);
   function colorKey(colors) {
-    if (!Array.isArray(colors) || colors.length !== 5 ||
-        !customPositions.every((_, i) => typeof colors[i] === 'string' && /^#[0-9a-f]{6}$/i.test(colors[i]))) {
-      throw new RangeError('Paleta wymaga pięciu kolorów #RRGGBB.');
+    if (!Array.isArray(colors) || colors.length < 1 || colors.length > 12) {
+      throw new RangeError('A palette needs between 1 and 12 colours.');
+    }
+    for (const color of colors) {
+      if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) {
+        throw new RangeError('Each colour must be in #RRGGBB format.');
+      }
     }
     return colors.join(',');
   }
   function makeCustomRamp(colors) {
-    return makeRamp(colors.map((color, i) => {
+    const points = colors.map((color, i) => {
       const rgb = Number.parseInt(color.slice(1), 16);
-      return [customPositions[i], rgb >> 16, (rgb >> 8) & 255, rgb & 255];
-    }));
+      const position = colors.length === 5 ? customPositions[i] : i * 99 / Math.max(1, colors.length - 1);
+      return [position, rgb >> 16, (rgb >> 8) & 255, rgb & 255];
+    });
+    if (points.length === 1) return Array(100).fill(packed(...points[0].slice(1)));
+    return makeRamp(points);
   }
   // Antialiased digit faces, sampled once. Each glyph has the same tabular advance.
   // Aileron digits from Pillow's default face, pre-rasterised at 22 × 32 (two four-bit samples per byte).
@@ -88,7 +96,7 @@
     if (glyphCache.has(key)) return glyphCache.get(key);
     const width = Math.max(1, Math.round(height * 1.5));
     const pair = [Math.floor(number / 10), number % 10];
-    const offsets = [], alphas = [];
+    const xs = [], ys = [], alphas = [];
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       let ink = 0;
       for (const dy of [.25, .75]) for (const dx of [.25, .75]) {
@@ -99,9 +107,9 @@
         const pos = (pair[digit] * 32 + gy) * 22 + (gx - 26 * digit);
         ink += (digits[pos >> 1] >> (pos % 2 ? 0 : 4)) & 15;
       }
-      if (ink) { offsets.push(y * width + x); alphas.push(ink / 60); }
+      if (ink) { xs.push(x); ys.push(y); alphas.push(ink / 60); }
     }
-    const result = {width, offsets, alphas};
+    const result = {width, xs:Uint32Array.from(xs), ys:Uint32Array.from(ys), alphas};
     if (glyphCache.size >= 5000) glyphCache.clear();
     glyphCache.set(key, result);
     return result;
@@ -111,12 +119,88 @@
     const ar = a & 255, ag = a >>> 8 & 255, ab = a >>> 16 & 255;
     return packed(ar + ((b & 255) - ar) * t, ag + ((b >>> 8 & 255) - ag) * t, ab + ((b >>> 16 & 255) - ab) * t);
   }
+
+  // Integrate four horizontal chords per pixel row. Interior spans can then be
+  // filled in bulk; only the perimeter and the printed glyph need mask lookups.
+  function buildMask(shape, span, cx, cy) {
+    const rx = span / 2, ry = shape === 'hexagon' ? rx * Math.sqrt(3) / 2 : rx;
+    const left = Math.floor(cx - rx), top = Math.floor(cy - ry);
+    const w = Math.ceil(cx + rx) - left, h = Math.ceil(cy + ry) - top;
+    const rows = new Int32Array(4 * h), coverage = new Uint8Array(w * h);
+    const halfWidths = new Float64Array(4);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(y + top, cy - ry), y1 = Math.min(y + top + 1, cy + ry);
+      const dy = y1 - y0;
+      let widest = 0, narrowest = rx;
+      for (let s = 0; s < 4; s++) {
+        const v = Math.abs(y0 + (s + .5) * dy / 4 - cy) / ry;
+        const half = shape === 'circle' ? rx * Math.sqrt(Math.max(0, 1 - v * v))
+                   : rx * (1 - v * (shape === 'diamond' ? 1 : .5));
+        halfWidths[s] = half;
+        widest = Math.max(widest, half);
+        narrowest = Math.min(narrowest, half);
+      }
+      const center = cx - left;
+      const begin = Math.max(0, Math.floor(center - widest)), end = Math.min(w, Math.ceil(center + widest));
+      let fullBegin = Math.ceil(center - narrowest), fullEnd = Math.floor(center + narrowest);
+      if (dy < 1 || fullBegin > fullEnd) fullBegin = fullEnd = clamp(Math.floor(center), begin, end);
+      const i = 4 * y;
+      rows[i] = begin; rows[i+1] = fullBegin; rows[i+2] = fullEnd; rows[i+3] = end;
+      coverage.fill(255, y*w + fullBegin, y*w + fullEnd);
+      function edgeCoverage(x) {
+        let area = 0;
+        for (const half of halfWidths) {
+          area += Math.max(0, Math.min(x+1, center+half) - Math.max(x, center-half));
+        }
+        return Math.round(255 * area * dy / 4);
+      }
+      for (let x=begin; x<fullBegin; x++) coverage[y*w+x]=edgeCoverage(x);
+      for (let x=fullEnd; x<end; x++) coverage[y*w+x]=edgeCoverage(x);
+    }
+    return {left, top, w, h, rows, coverage};
+  }
+
+  function paintMask(pixels, width, height, mask, left, top, color, alpha) {
+    const minX = Math.max(0, -left), maxX = Math.min(mask.w, width-left);
+    for (let y = Math.max(0, -top); y < Math.min(mask.h, height-top); y++) {
+      const i = 4*y, dst = (top+y)*width+left, src = y*mask.w;
+      const begin = Math.max(minX,mask.rows[i]), end = Math.min(maxX,mask.rows[i+3]);
+      if (begin>=end) continue;
+      const fullBegin = clamp(mask.rows[i+1], begin, end), fullEnd = clamp(mask.rows[i+2], begin, end);
+      for (let x=begin; x<fullBegin; x++) pixels[dst+x] = blend(pixels[dst+x],color,alpha*mask.coverage[src+x]/255);
+      if (alpha>.995) pixels.fill(color,dst+fullBegin,dst+fullEnd);
+      else for (let x=fullBegin; x<fullEnd; x++) pixels[dst+x] = blend(pixels[dst+x],color,alpha);
+      for (let x=fullEnd; x<end; x++) pixels[dst+x] = blend(pixels[dst+x],color,alpha*mask.coverage[src+x]/255);
+    }
+  }
+
   function createModel() {
     let customKey = null, customTones;
     let classicBackground, previousTime = NaN, signature = '', states = new Map(), history = false, delta = 0;
+    const masks = new Map();
+    let maskBytes = 0, transitionPixels = new Uint32Array(0);
+    function cachedMask(shape, shapeId, span, xPhase, yPhase) {
+      const key = ((span * 8 + xPhase) * 8 + yPhase) * 4 + shapeId;
+      let mask = masks.get(key);
+      if (mask) return mask;
+      mask = buildMask(shape, span/8, xPhase/8, yPhase/8);
+      const bytes = mask.coverage.byteLength + mask.rows.byteLength;
+      const budget = 4 * 1024 * 1024;
+      if (bytes <= budget) {
+        while (masks.size >= 1024 || maskBytes + bytes > budget) {
+          const [oldKey, old] = masks.entries().next().value;
+          maskBytes -= old.coverage.byteLength + old.rows.byteLength;
+          masks.delete(oldKey);
+        }
+        masks.set(key, mask);
+        maskBytes += bytes;
+      }
+      return mask;
+    }
     function reset() { previousTime = NaN; signature = ''; states.clear(); }
     function paint(pixels, width, height, samples, columns, rows, opts) {
       const classic = opts.variant === 'classic';
+      const shapeId = shapeIds.get(opts.shape);
       const palette = opts.palette || (classic ? 'source' : 'reference');
       const useSource = palette === 'source';
       const custom = palette === 'custom';
@@ -193,12 +277,35 @@
       function tile(x,y,depth,alpha) {
         const level=levels[depth];
         if (x>=level.w || y>=level.h || alpha<.01) return;
-        const i=y*level.w+x, j=i*4, mix=depth?level.mix[i]:1, n=1<<depth;
+        const i=y*level.w+x, mix=depth?level.mix[i]:1;
         if (depth && mix<.995) {
           for (let dy=0;dy<2;dy++) for (let dx=0;dx<2;dx++) tile(x*2+dx,y*2+dy,depth-1,alpha);
         }
+        if (mix===0) return;
         // A dissolving parent covers the four children, including their central seams.
-        alpha*=mix;
+        if (!shapeId || !depth || mix >= .995 || mix <= .005) {
+          drawCell(x,y,depth,alpha*mix,1);
+          return;
+        }
+        // A circle, diamond or hexagon leaves some children outside its contour.
+        // Crossfade the two complete footprints, including gaps and printed numbers.
+        const n=1<<depth, x0=Math.round(x*n*stepX), y0=Math.round(y*n*stepY);
+        const x1=Math.min(width,Math.round((x+1)*n*stepX)), y1=Math.min(height,Math.round((y+1)*n*stepY));
+        const regionW=x1-x0, count=regionW*(y1-y0);
+        if (transitionPixels.length<count) transitionPixels=new Uint32Array(count);
+        for (let yy=y0;yy<y1;yy++) {
+          const start=yy*width+x0, end=start+regionW, target=(yy-y0)*regionW;
+          for (let k=start;k<end;k++) transitionPixels[target+k-start]=pixels[k];
+          pixels.fill(bg,start,end);
+        }
+        drawCell(x,y,depth,alpha,mix);
+        for (let yy=y0;yy<y1;yy++) {
+          const start=yy*width+x0, end=start+regionW, target=(yy-y0)*regionW;
+          for (let k=start;k<end;k++) pixels[k]=blend(transitionPixels[target+k-start],pixels[k],mix);
+        }
+      }
+      function drawCell(x,y,depth,alpha,groupMix) {
+        const level=levels[depth], i=y*level.w+x, j=i*4, n=1<<depth;
         const cover=level.least[i];
         const span = unit*n*(classic ? .936 : .884)*Math.sqrt(cover);
         // A bright first custom stop must not amplify shadows or a trace of alpha.
@@ -209,7 +316,7 @@
           alpha*=Math.min(smooth(cover/.62), smooth(signal/.22));
         }
         if (alpha<.005 || span<.45) return;
-        if (alpha>.5) stats[depth===2?'quad':depth===1?'double':'single']++;
+        if (alpha*groupMix>.5) stats[depth===2?'quad':depth===1?'double':'single']++;
         const cx=(x+.5)*n*stepX, cy=(y+.5)*n*stepY;
         const left=cx-span/2, right=cx+span/2, top=cy-span/2, bottom=cy+span/2;
         const softEdge=custom && cover<.75;
@@ -219,7 +326,14 @@
         const y1=clamp(softEdge?Math.ceil(bottom):Math.round(bottom),0,height);
         const number=Math.min(99,Math.max(0,Math.round(100*level.channels[j+3])));
         const color=useSource ? packed(level.channels[j],level.channels[j+1],level.channels[j+2]) : tones[number];
-        for (let yy=y0; yy<y1; yy++) {
+        let mask, maskLeft, maskTop;
+        if (shapeId) {
+          // Cache equivalent positions on a one-eighth pixel grid.
+          const sx=Math.round(cx*8), sy=Math.round(cy*8);
+          mask=cachedMask(opts.shape,shapeId,Math.round(span*8),sx%8,sy%8);
+          maskLeft=Math.floor(sx/8)+mask.left; maskTop=Math.floor(sy/8)+mask.top;
+          paintMask(pixels,width,height,mask,maskLeft,maskTop,color,alpha);
+        } else for (let yy=y0; yy<y1; yy++) {
           const start=yy*width+x0, end=yy*width+x1;
           if (softEdge) {
             // Use the portion of each pixel inside the box, especially on subcell fringes.
@@ -241,11 +355,17 @@
         function print(label, weight) {
           if (weight<.01) return;
           const face=glyph(label,gh), tx=Math.round(cx-face.width/2);
-          for (let p=0;p<face.offsets.length;p++) {
-            const o=face.offsets[p], xx=tx+o%face.width, yy=ty+Math.floor(o/face.width);
+          for (let p=0;p<face.alphas.length;p++) {
+            const xx=tx+face.xs[p], yy=ty+face.ys[p];
             if (xx<x0 || xx>=x1 || yy<y0 || yy>=y1) continue;
             const k=yy*width+xx;
-            pixels[k]=blend(pixels[k],ink,face.alphas[p]*fade*alpha*weight*(classic ? .98 : .82));
+            let opacity=face.alphas[p]*fade*alpha*weight*(classic ? .98 : .82);
+            if (mask) {
+              const mx=xx-maskLeft, my=yy-maskTop;
+              if (mx<0 || mx>=mask.w || my<0 || my>=mask.h) continue;
+              opacity *= mask.coverage[my*mask.w+mx]/255;
+            }
+            pixels[k]=blend(pixels[k],ink,opacity);
           }
         }
         if (classic) {
@@ -254,8 +374,12 @@
           print(low,1-frac); print(Math.min(99,low+1),frac);
         } else print(number,1);
       }
-      const depth=classic?0:2, top=levels[depth];
-      for (let y=0;y<top.h;y++) for (let x=0;x<top.w;x++) tile(x,y,depth,1);
+      if (classic) {
+        for (let y=0;y<rows;y++) for (let x=0;x<columns;x++) drawCell(x,y,0,1,1);
+      } else {
+        const top=levels[2];
+        for (let y=0;y<top.h;y++) for (let x=0;x<top.w;x++) tile(x,y,2,1);
+      }
       return stats;
     }
     return {paint, reset};

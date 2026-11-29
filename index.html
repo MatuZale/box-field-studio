@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="author" content="Tomasz Młynik / Matuzale">
-<meta name="description" content="A local photo and video editor by Tomasz Młynik. Compare fixed and merged grid cells, mix a five-colour tape and export your frames. Available in English and Polish.">
+<meta name="description" content="A local photo and video editor by Tomasz Młynik. Compare fixed and merging cells, choose a shape and edit a tape of 1–12 colours.">
 <title>Box Field Studio · Matuzale</title>
 <link rel="icon" type="image/svg+xml" href="assets/matuzale-rekin.svg">
-<link rel="stylesheet" href="style.css">
-<script defer src="filters.js"></script>
-<script defer src="labels.js"></script>
-<script defer src="i18n.js"></script>
-<script defer src="studio.js"></script>
+<link rel="stylesheet" href="style.css?v=2">
+<script defer src="filters.js?v=2"></script>
+<script defer src="labels.js?v=2"></script>
+<script defer src="i18n.js?v=2"></script>
+<script defer src="tape-editor.js?v=2"></script>
+<script defer src="studio.js?v=2"></script>
 </head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -45,22 +46,109 @@
 <p class="drop-note" data-i18n="preview.dropHint">You can also drag a file onto the preview.</p>
 </section>
 <section class="palette-lab" id="colorSetting" aria-labelledby="paletteTitle">
-<div class="tape-illustration" id="tape" aria-hidden="true">
- <span class="screw s1"></span><span class="screw s2"></span><span class="screw s3"></span><span class="screw s4"></span>
- <div class="tape-label"><strong id="tapeFace">Reference</strong><b>@</b></div>
- <div class="tape-window"><span class="reel"></span><span class="tape-film"></span><span class="reel"></span></div>
- <span class="tape-ribbon"></span><span class="tape-lip"></span>
-</div>
-<div class="bank"><div class="bank-head"><h2 id="paletteTitle" data-i18n="palette.title">Colour tape</h2><button type="button" id="reverseColors" class="link-button" hidden data-i18n="palette.reverse">Reverse order</button></div>
-<label class="sr" for="palette" data-i18n="palette.label">Filter palette</label><select id="palette"><option value="auto">Filter default</option><option value="reference" data-i18n="palette.reference">From the reference video</option><option value="source" data-i18n="palette.source">Source RGB</option><option value="matuzale" data-i18n="palette.matuzale">Matuzale tape</option><option value="custom" data-i18n="palette.custom">Custom tape</option></select>
-<div class="swatch-bank" id="swatchBank" hidden><label class="swatch"><input aria-label="Tape colour 1" data-i18n-aria-label="palette.color1" type="color" id="swatch0" value="#F4B72E"><span aria-hidden="true">#F4B72E</span></label><label class="swatch"><input aria-label="Tape colour 2" data-i18n-aria-label="palette.color2" type="color" id="swatch1" value="#EE7848"><span aria-hidden="true">#EE7848</span></label><label class="swatch"><input aria-label="Tape colour 3" data-i18n-aria-label="palette.color3" type="color" id="swatch2" value="#DF5172"><span aria-hidden="true">#DF5172</span></label><label class="swatch"><input aria-label="Tape colour 4" data-i18n-aria-label="palette.color4" type="color" id="swatch3" value="#AB63BB"><span aria-hidden="true">#AB63BB</span></label><label class="swatch"><input aria-label="Tape colour 5" data-i18n-aria-label="palette.color5" type="color" id="swatch4" value="#6E9AFF"><span aria-hidden="true">#6E9AFF</span></label></div>
-<p class="bank-note" id="bankNote">Colour follows the cell value on a 00–99 scale.</p></div>
+  <div class="bank-head"><h2 id="paletteTitle" data-i18n="palette.title">Colour tape</h2></div>
+  <fieldset class="tape-bank" id="tape">
+    <legend class="sr" data-i18n="palette.label">Filter palette</legend>
+    <label class="tape-choice" data-bank="auto">
+      <input class="sr" type="radio" name="palette" value="auto" checked>
+      <span class="tape-case">
+        <span class="tape-paper">
+          <span class="tape-title" data-i18n="bank.auto">Auto</span>
+          <span class="tape-window" aria-hidden="true"><i class="reel"></i><i class="tape-film"></i><i class="reel"></i></span>
+          <span class="tape-ribbon" aria-hidden="true"></span>
+        </span>
+      </span>
+    </label>
+    <label class="tape-choice" data-bank="reference">
+      <input class="sr" type="radio" name="palette" value="reference">
+      <span class="tape-case">
+        <span class="tape-paper">
+          <span class="tape-title" data-i18n="bank.reference">Reference</span>
+          <span class="tape-window" aria-hidden="true"><i class="reel"></i><i class="tape-film"></i><i class="reel"></i></span>
+          <span class="tape-ribbon" aria-hidden="true"></span>
+        </span>
+      </span>
+    </label>
+    <label class="tape-choice" data-bank="source">
+      <input class="sr" type="radio" name="palette" value="source">
+      <span class="tape-case">
+        <span class="tape-paper">
+          <span class="tape-title" data-i18n="bank.source">Source RGB</span>
+          <span class="tape-window" aria-hidden="true"><i class="reel"></i><i class="tape-film"></i><i class="reel"></i></span>
+          <span class="tape-ribbon" aria-hidden="true"></span>
+        </span>
+      </span>
+    </label>
+    <label class="tape-choice" data-bank="matuzale">
+      <input class="sr" type="radio" name="palette" value="matuzale">
+      <span class="tape-case">
+        <span class="tape-paper">
+          <span class="tape-title" data-i18n="bank.matuzale">Matuzale</span>
+          <span class="tape-window" aria-hidden="true"><i class="reel"></i><i class="tape-film"></i><i class="reel"></i></span>
+          <span class="tape-ribbon" aria-hidden="true"></span>
+        </span>
+      </span>
+    </label>
+    <label class="tape-choice" data-bank="custom">
+      <input class="sr" type="radio" name="palette" value="custom">
+      <span class="tape-case">
+        <span class="tape-paper">
+          <span class="tape-title" data-i18n="bank.custom">Custom</span>
+          <span class="tape-window" aria-hidden="true"><i class="reel"></i><i class="tape-film"></i><i class="reel"></i></span>
+          <span class="tape-ribbon" aria-hidden="true"></span>
+        </span>
+      </span>
+    </label>
+  </fieldset>
+  <p class="bank-note" id="bankNote"></p>
+  <div class="tape-editor" id="tapeControls" hidden>
+    <div class="editor-heading">
+      <h3 id="swatchesTitle" data-i18n="bank.swatches">Swatches</h3>
+      <output id="tapeCount"></output>
+    </div>
+    <fieldset id="swatchBank" class="swatch-bank" aria-labelledby="swatchesTitle"></fieldset>
+    <div class="colour-tools">
+      <div class="colour-value">
+        <input type="color" id="colourPicker" aria-label="Open colour picker" data-i18n-aria-label="bank.picker">
+        <label for="colourHex">HEX</label>
+        <input type="text" id="colourHex" maxlength="7" size="7" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-describedby="colourError">
+      </div>
+      <div class="edit-actions">
+        <button type="button" id="addColour" aria-describedby="bankLimit"><i aria-hidden="true">+</i><span data-i18n="bank.add">Add colour</span></button>
+        <button type="button" id="removeColour" aria-describedby="bankLimit"><i aria-hidden="true">−</i><span data-i18n="bank.remove">Remove colour</span></button>
+        <button type="button" id="reverseColors"><i aria-hidden="true">⇄</i><span data-i18n="palette.reverse">Reverse order</span></button>
+      </div>
+    </div>
+    <p class="editor-error" id="colourError" role="status" hidden></p>
+    <p class="bank-limit" id="bankLimit" hidden></p>
+  </div>
 </section>
 <aside aria-label="Preview settings" data-i18n-aria-label="controls.label">
 <section class="inspector-section"><h2 data-i18n="controls.layer">Filter layer</h2>
 <fieldset class="filter-list"><legend class="sr" data-i18n="controls.variant">Filter variant</legend>
-<label class="filter-card"><input type="radio" name="variant" value="classic"><span class="filter-mark fixed" aria-hidden="true"></span><span><b data-i18n="filter.fixed">Fixed cells</b><small data-i18n="filter.fixedHint">One box per cell</small></span><i aria-hidden="true"></i></label>
-<label class="filter-card"><input type="radio" name="variant" value="merged" checked><span class="filter-mark merged" aria-hidden="true"></span><span><b data-i18n="filter.merged">Merged cells</b><small data-i18n="filter.mergedHint">Larger blocks on a shared grid</small></span><i aria-hidden="true"></i></label>
+<label class="filter-card"><input type="radio" name="variant" value="classic"><span class="filter-mark fixed" aria-hidden="true"></span><span><b data-i18n="filter.fixed">Fixed cells</b><small data-i18n="filter.fixedHint">One shape per cell</small></span><i aria-hidden="true"></i></label>
+<label class="filter-card"><input type="radio" name="variant" value="merged" checked><span class="filter-mark merged" aria-hidden="true"></span><span><b data-i18n="filter.merged">Merged cells</b><small data-i18n="filter.mergedHint">Neighbouring cells combine</small></span><i aria-hidden="true"></i></label>
+</fieldset>
+<fieldset class="shape-field">
+  <legend data-i18n="shape.label">Cell shape</legend>
+  <div class="shape-list">
+    <label class="shape-choice">
+      <input class="sr" type="radio" name="shape" value="square" checked>
+      <i aria-hidden="true" class="shape-icon square"></i><span data-i18n="shape.square">Square</span>
+    </label>
+    <label class="shape-choice">
+      <input class="sr" type="radio" name="shape" value="circle">
+      <i aria-hidden="true" class="shape-icon circle"></i><span data-i18n="shape.circle">Circle</span>
+    </label>
+    <label class="shape-choice">
+      <input class="sr" type="radio" name="shape" value="diamond">
+      <i aria-hidden="true" class="shape-icon diamond"></i><span data-i18n="shape.diamond">Diamond</span>
+    </label>
+    <label class="shape-choice">
+      <input class="sr" type="radio" name="shape" value="hexagon">
+      <i aria-hidden="true" class="shape-icon hexagon"></i><span data-i18n="shape.hexagon">Hexagon</span>
+    </label>
+  </div>
 </fieldset>
 <label id="keySetting" class="check-option" hidden><input type="checkbox" id="lumaKey"><span data-i18n="controls.keyBlack">Key out black</span></label>
 <div class="setting"><label for="pitch" data-i18n="controls.pitch">Grid spacing</label><output id="pitchValue" for="pitch">24 px</output><input id="pitch" type="range" min="10" max="64" step="1" value="24" aria-describedby="pitchHint"><small id="pitchHint" data-i18n="controls.pitchHint">Based on a 1920 px long edge.</small></div>
