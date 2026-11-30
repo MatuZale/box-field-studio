@@ -82,6 +82,24 @@ test('recovers the connected tip beyond the motion window after a fast turn', ()
   assert.equal(mask[44 * width + 44], 0);
 });
 
+test('keeps a pale detached piece during a turn without filtering the gap or nearby green glare', () => {
+  const inside = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  const pale = (x, y) => inside(x, y, 67, 44, 72, 47);
+  const stem = (x, y) => inside(x, y, 63, 43, 70, 44);
+  const main = (x, y) => inside(x, y, 48, 26, 64, 40);
+  const attached = (x, y) => main(x, y) || inside(x, y, 62, 39, 67, 43) || stem(x, y) || pale(x, y);
+  const detached = (x, y) => main(x, y) || stem(x, y) || pale(x, y);
+  const background = (x, y) => inside(x, y, 75, 43, 83, 55) ? [78, 252, 117, 255] : [48, 70, 53, 255];
+  const before = render(attached, {background, foreground:(x, y) => pale(x, y) ? [207, 208, 179, 255] : orange});
+  const tracker = createTracker(width, height, before, box(45, 24, 30, 26));
+  const after = render(detached, {background, foreground:(x, y) => pale(x, y) ? [206, 208, 184, 255] : orange});
+  const mask = tracker.track(after);
+  assert.ok(measure(mask, detached).iou > .95);
+  assert.equal(mask[46 * width + 70], 255);
+  assert.equal(mask[45 * width + 77], 0);
+  for (let x = 62; x <= 67; x++) assert.equal(mask[41 * width + x], 0);
+});
+
 test('ignores a brighter patch on the backdrop even when it touches the selected object', () => {
   function frame(subject, lightX) {
     return render(subject, {background:(x, y) => {

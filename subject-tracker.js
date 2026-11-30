@@ -166,8 +166,7 @@
     return regions;
   }
 
-  function matte(region, rgba, labels, evidence, bounds, width, height, size) {
-    const alpha = new Uint8ClampedArray(size);
+  function matte(region, rgba, labels, evidence, bounds, width, height, alpha) {
     const {x0, y0, x1, y1} = bounds;
     for (let y = Math.max(y0, region.y0 - 1); y < Math.min(y1, region.y1 + 1); y++) {
       for (let x = Math.max(x0, region.x0 - 1); x < Math.min(x1, region.x1 + 1); x++) {
@@ -183,7 +182,7 @@
         if (x + 1 < width && labels[i + 1] === region.id) neighbors++;
         if (y > 0 && labels[i - width] === region.id) neighbors++;
         if (y + 1 < height && labels[i + width] === region.id) neighbors++;
-        if (neighbors) alpha[i] = (neighbors >= 3 ? 1 : neighbors * .2) * rgba[i * 4 + 3];
+        if (neighbors) alpha[i] = Math.max(alpha[i], (neighbors >= 3 ? 1 : neighbors * .2) * rgba[i * 4 + 3]);
       }
     }
     return alpha;
@@ -212,6 +211,15 @@
     return best;
   }
 
+  function near(mask, width, height, x, y, radius) {
+    for (let py = Math.max(0, y - radius); py < Math.min(height, y + radius + 1); py++) {
+      for (let px = Math.max(0, x - radius); px < Math.min(width, x + radius + 1); px++) {
+        if (mask[py * width + px] >= 128) return true;
+      }
+    }
+    return false;
+  }
+
   function createTracker(width, height, seedRgba, rect) {
     if (![width, height].every(Number.isSafeInteger) || width < 1 || height < 1 || width * height > 1048576) {
       throw new RangeError('Invalid subject frame size.');
@@ -221,6 +229,8 @@
     const maxStep = Math.max(4, Math.max(width, height) * .12);
     const colors = new Uint16Array(size), chromas = new Uint16Array(size), evidence = new Uint8Array(size);
     const labels = new Uint32Array(size), queue = new Uint32Array(size);
+    const recoveryEvidence = new Uint8Array(size), recoveryLabels = new Uint32Array(size);
+    const fragmentGap = Math.max(2, Math.round(Math.max(width, height) * .03));
     colorsOf(seedRgba, colors, chromas);
     const boxWidth = box.x1 - box.x0, boxHeight = box.y1 - box.y0;
     // Keep a small gap around the user's rectangle so a slightly clipped
@@ -243,15 +253,58 @@
       return strongest(components(evidence, labels, queue, box, width, 2), rank);
     }
     const colorful = findSeed(true);
-    const colorMask = colorful && matte(colorful, seedRgba, labels, evidence, box, width, height, size);
+    const colorMask = colorful && matte(colorful, seedRgba, labels, evidence, box, width, height, new Uint8ClampedArray(size));
     const colorAppearance = colorful && foregroundColors(colors, chromas, labels, colorful, width);
     const tonal = findSeed(false);
     const useChroma = colorful && colorful.area >= Math.max(boxWidth * boxHeight * .02, (tonal?.area ?? 0) * .25);
     const seed = useChroma ? colorful : tonal;
-    const initial = useChroma ? colorMask : seed ? matte(seed, seedRgba, labels, evidence, box, width, height, size) : new Uint8ClampedArray(size);
+    const initial = useChroma ? colorMask : new Uint8ClampedArray(size);
+    if (seed && !useChroma) matte(seed, seedRgba, labels, evidence, box, width, height, initial);
     const original = useChroma ? colorAppearance : seed && foregroundColors(colors, chromas, labels, seed, width);
     let recent = original, previous = seed, lastMask = initial.slice();
+    let lastForeground = lastMask;
     let x = seed?.x, y = seed?.y, vx = 0, vy = 0, lost = 0, area = seed?.area;
+
+    function recover(rgba, found, regions, search, primaryMask) {
+      // Weak chroma can hide pale detail that is still distinct in the seed RGB.
+      // Reclassify it only to evaluate detached pieces for the rendered matte.
+      let paleFound = false;
+      if (useChroma) for (let py = search.y0; py < search.y1; py++) for (let px = search.x0; px < search.x1; px++) {
+        const i = py * width + px, color = colors[i];
+        const pale = evidence[i] === 1 && original.rgb[color] <= 1 &&
+          background.rgb[color] >= 13 && background.chroma[chromas[i]] === 1;
+        paleFound ||= pale;
+        recoveryEvidence[i] = pale ? 2 : evidence[i];
+      }
+      if (!paleFound && regions.length <= 1) return primaryMask;
+      const localLabels = paleFound ? recoveryLabels : labels;
+      const localEvidence = paleFound ? recoveryEvidence : evidence;
+      if (paleFound) regions = components(localEvidence, localLabels, queue, search, width, 2);
+      const primary = regions.find(region => region.id === localLabels[found.start]);
+      let allowance = Math.ceil(Math.min(found.area * .65, area * .25));
+      if (!primary || primary.area - found.area > allowance) return primaryMask;
+      allowance -= primary.area - found.area;
+      let result = primaryMask;
+      // A detached piece needs both proximity to the current silhouette and
+      // support from the last frame. Do not reconnect it by painting the gap.
+      for (const region of regions) {
+        if (region.id === primary.id || region.area > allowance ||
+            region.x0 > primary.x1 + fragmentGap || region.x1 < primary.x0 - fragmentGap ||
+            region.y0 > primary.y1 + fragmentGap || region.y1 < primary.y0 - fragmentGap) continue;
+        let close = false, stable = 0;
+        for (let py = region.y0; py < region.y1; py++) for (let px = region.x0; px < region.x1; px++) {
+          const i = py * width + px;
+          if (localLabels[i] !== region.id) continue;
+          close ||= near(primaryMask, width, height, px, py, fragmentGap);
+          if (original.rgb[colors[i]] <= 1 && near(lastForeground, width, height, px, py, Math.ceil(fragmentGap / 2))) stable++;
+        }
+        if (!close || stable < region.area * .45) continue;
+        if (result === primaryMask) result = primaryMask.slice();
+        matte(region, rgba, localLabels, localEvidence, search, width, height, result);
+        allowance -= region.area;
+      }
+      return result;
+    }
 
     function track(rgba) {
       colorsOf(rgba, colors, chromas);
@@ -282,7 +335,8 @@
         return components(evidence, labels, queue, bounds, width, 2);
       }
 
-      let found = strongest(classify(search), region => {
+      let regions = classify(search);
+      let found = strongest(regions, region => {
         const ratio = region.area / area;
         const crossesEdge = (region.x0 === 0 && previous.x0 < widthBefore * .5) ||
           (region.x1 === width && width - previous.x1 < widthBefore * .5) ||
@@ -310,16 +364,18 @@
       const extended = extendSearch(search, found, Math.max(12, Math.ceil(boxWidth * .55)),
         Math.max(12, Math.ceil(boxHeight * .55)), width, height);
       if (extended.x0 !== search.x0 || extended.y0 !== search.y0 || extended.x1 !== search.x1 || extended.y1 !== search.y1) {
-        const regions = classify(extended);
-        const continued = regions.find(region => region.id === labels[found.start]);
+        const extendedRegions = classify(extended);
+        const continued = extendedRegions.find(region => region.id === labels[found.start]);
         if (continued && continued.area <= Math.max(found.area * 2.5, area * 4.5)) {
           found = continued;
           search = extended;
+          regions = extendedRegions;
         } else {
-          classify(search);
+          regions = classify(search);
         }
       }
-      const mask = matte(found, rgba, labels, evidence, search, width, height, size);
+      const primaryMask = matte(found, rgba, labels, evidence, search, width, height, new Uint8ClampedArray(size));
+      const mask = lost ? primaryMask : recover(rgba, found, regions, search, primaryMask);
       // An edge fragment cannot tell us the size or center of the whole subject.
       if (found.area < .13 * area) return mask;
       vx = clamp(.35 * vx + .65 * (found.x - x), -maxStep, maxStep);
@@ -331,7 +387,8 @@
       }
       area = .7 * area + .3 * found.area;
       previous = found;
-      lastMask = mask.slice();
+      lastMask = primaryMask.slice();
+      lastForeground = mask === primaryMask ? lastMask : mask.slice();
       lost = 0;
       return mask;
     }
