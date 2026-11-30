@@ -14,6 +14,15 @@ Turn a photo or video into a grid of shapes with optional numbers. Compare fixed
 
 On the public site, your browser reads the selected file on your device. Imported photos and videos are never uploaded. Use the **EN** and **PL** channel keys to change languages. With either key focused, press **1** for English or **2** for Polish. The miniature cassette beside the keys switches between the dark **Tape** and light **Paper** themes.
 
+## Filter only a subject
+
+1. Pick **Filter area → Subject only**. For video, pause on a frame where the subject has a clear outline.
+2. Click **Select subject** and draw a close rectangle around the object. With a keyboard, use the arrows to move the rectangle, Shift + arrows to resize it, and Enter to confirm.
+3. Studio tracks the object from that frame toward both ends of the clip. When tracking finishes, you can scrub, loop a range or reselect the subject from a clearer frame. On a frame where tracking loses the subject, Studio leaves the source visible with **Keep** or shows an empty frame with **Hide**.
+4. Set **Background → Keep** for the original background around the filtered shape, or **Hide** for a cutout. PNG preserves transparency outside the cutout. Video fills that area with a near-black background. **Compare → Source / Selected filter** leaves the source on the left and applies the selected treatment on the right.
+
+Tracking runs on the device. It works best when the subject has a visible outline and differs from its surroundings. A shot cut, long occlusion or similar object can break the track. Use **Change selection** to retry from a clearer frame.
+
 ## Grade a shot
 
 Open **Colour lab** at the top of the settings pane. Start with **Source RGB** to see how the colours in your file respond. **Exposure** adjusts brightness in stops, **Contrast** shapes the shadows and highlights together, and **Saturation** runs from greyscale at 0% to double strength at 200%. Under **Channel contrast**, adjust red, green and blue separately. The curves show what each channel does to a ramp from black to white.

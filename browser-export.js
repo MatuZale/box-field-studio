@@ -99,7 +99,8 @@ window.BrowserVideoExport = (() => {
     return new Blob([blob.slice(0,scaleOffset),duration,blob.slice(scaleOffset+7)],{type:blob.type});
   }
 
-  async function render({sourceUrl,width,height,variant,shape,numberMode,shadowCleanup,palette,colors,pitch,lumaKey,opacity,grade,format,startTime,endTime,signal,onProgress}) {
+  async function render({sourceUrl,width,height,variant,shape,numberMode,shadowCleanup,palette,colors,pitch,lumaKey,opacity,grade,
+    subjectTrack,subjectBackground,format,startTime,endTime,signal,onProgress}) {
     signal?.throwIfAborted();
     if (!formats().includes(format)) throw problem('unsupported');
     if (document.hidden) throw problem('hidden');
@@ -203,6 +204,7 @@ window.BrowserVideoExport = (() => {
       const canvas=document.createElement('canvas');
       canvas.width=width; canvas.height=height;
       const ctx=canvas.getContext('2d');
+      const subject=subjectTrack && BoxFilters.createSubjectCompositor();
       let renderer, layer;
       if (mix>0) {
         renderer=BoxFilters.createRenderer();
@@ -211,6 +213,18 @@ window.BrowserVideoExport = (() => {
         layer=image.getContext('2d');
       }
       function paint(source=video,time=video.currentTime) {
+        if (subject) {
+          const mask=subjectTrack.maskAt(time);
+          if (mask && renderer) renderer.draw(layer,subject.maskSource(source,mask),{...options,time});
+          subject.draw(ctx,source,mask && layer?.canvas,mask,mix,subjectBackground);
+          if (subjectBackground==='hide') {
+            ctx.globalCompositeOperation='destination-over';
+            ctx.fillStyle='#020204';
+            ctx.fillRect(0,0,width,height);
+            ctx.globalCompositeOperation='source-over';
+          }
+          return;
+        }
         if (mix<1) {
           ctx.clearRect(0,0,width,height);
           ctx.drawImage(source,0,0,width,height);

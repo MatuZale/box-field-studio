@@ -2,6 +2,7 @@ from array import array
 import json
 import math
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,73 @@ import studio_server as studio
 
 
 class VideoExportTests(unittest.TestCase):
+    def test_subject_export_rejects_missing_track_or_invalid_background(self):
+        for background, track in [('keep', None), ('transparent', Path('track')), (None, Path('track'))]:
+            params = {} if background is None else {'subjectBackground': background}
+            with self.subTest(params=params), self.assertRaises(studio.StudioError) as err:
+                studio.process(None, None, params, True, lambda: True, subject_track=track)
+            self.assertEqual((err.exception.status, err.exception.details), (400, {'name': 'subjectBackground'}))
+
+    def test_subject_mask_tracks_source_time_through_trim_and_obscured_frames(self):
+        try:
+            ffmpeg = studio.executable('ffmpeg')
+            studio.executable('node')
+            formats = studio.video_formats(ffmpeg)
+        except studio.StudioError:
+            self.skipTest('The local video tools are not installed')
+        if not formats:
+            self.skipTest('This installation has no supported video profiles')
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source, track = folder / 'moving-object.mkv', folder / 'mask.bin'
+            width, height = 96, 48
+            left, right = 18, 74
+            positions = [left, left, left, None, right, right]
+            frames = bytearray()
+            masks = bytearray(struct.pack('<III', width, height, len(positions)))
+            for frame, center in enumerate(positions):
+                masks.extend(struct.pack('<d', frame / 10))
+                mask = bytearray(width * height // 2)
+                for y in range(height):
+                    for x in range(width):
+                        inside = center is not None and abs(x - center) <= 10 and abs(y - 24) <= 10
+                        frames.extend((235, 137, 29) if inside else (47, 133, 87))
+                        if inside:
+                            i = y * width + x
+                            mask[i // 2] |= 15 << ((i % 2) * 4)
+                masks.extend(mask)
+            track.write_bytes(masks)
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-s', f'{width}x{height}', '-framerate', '10',
+                            '-pix_fmt', 'rgb24', '-i', 'pipe:0', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6',
+                            '-c:v', 'ffv1', '-c:a', 'pcm_s16le', str(source)], input=frames, check=True, timeout=10)
+
+            for background, opacity in [('keep', '1'), ('hide', '1'), ('hide', '0')]:
+                with self.subTest(background=background, opacity=opacity):
+                    params = {'format': formats[0], 'variant': 'classic', 'palette': 'custom', 'colors': '3659F9',
+                              'numberMode': 'off', 'start': '.22', 'end': '.5', 'opacity': opacity,
+                              'subjectBackground': background}
+                    out = studio.process(source, folder, params, True, lambda: True, subject_track=track)
+                    decoded = subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(out), '-an', '-fps_mode',
+                                                       'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], timeout=10)
+                    self.assertEqual(len(decoded), 3 * width * height * 3)
+                    audio = subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(out), '-map', '0:a:0',
+                                                     '-f', 's16le', 'pipe:1'], timeout=10)
+                    self.assertGreater(len(audio), 10_000)
+
+                    def rgb(frame, x):
+                        i = ((frame * height + 24) * width + x) * 3
+                        return decoded[i:i+3]
+
+                    for frame, current, other in [(0, left, right), (2, right, left)]:
+                        r, g, b = rgb(frame, current)
+                        self.assertGreater((b - r) if opacity == '1' else (r - b), 100)
+                        for sample in (rgb(frame, other), rgb(1, current)):
+                            if background == 'keep':
+                                self.assertLess(max(abs(a - b) for a, b in zip(sample, (47, 133, 87))), 12)
+                            else:
+                                self.assertLess(max(sample), 12)
+
     def test_long_edge_and_even_rounding(self):
         cases = [
             (3840, 2160, 'source', (1920, 1080)),

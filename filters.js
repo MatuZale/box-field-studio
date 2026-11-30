@@ -478,7 +478,60 @@
     }
     return {draw,drawSamples,reset:model.reset};
   }
-  const api={createRenderer,createModel,createSampler};
+  function createSubjectCompositor() {
+    const makeCanvas = () => document.createElement('canvas').getContext('2d');
+    const matte = makeCanvas(), cutout = makeCanvas(), clipped = makeCanvas();
+    let currentMask;
+    function size(context, width, height) {
+      if (context.canvas.width !== width || context.canvas.height !== height) {
+        context.canvas.width = width;
+        context.canvas.height = height;
+      }
+    }
+    function prepare(mask) {
+      if (mask === currentMask) return;
+      size(matte, mask.width, mask.height);
+      const image = matte.createImageData(mask.width, mask.height);
+      for (let i = 0; i < mask.alpha.length; i++) image.data[i * 4 + 3] = mask.alpha[i];
+      matte.putImageData(image, 0, 0);
+      currentMask = mask;
+    }
+    function maskSource(source, mask) {
+      prepare(mask);
+      size(cutout, mask.width, mask.height);
+      cutout.clearRect(0, 0, mask.width, mask.height);
+      cutout.drawImage(source, 0, 0, mask.width, mask.height);
+      cutout.globalCompositeOperation = 'destination-in';
+      cutout.drawImage(matte.canvas, 0, 0);
+      cutout.globalCompositeOperation = 'source-over';
+      return cutout.canvas;
+    }
+    function draw(ctx, source, effect, mask, opacity, background) {
+      const {width, height} = ctx.canvas;
+      ctx.clearRect(0, 0, width, height);
+      const keep = background === 'keep';
+      if (keep) ctx.drawImage(source, 0, 0, width, height);
+      if (!mask || (keep && !effect)) return;
+      prepare(mask);
+      size(clipped, width, height);
+      clipped.clearRect(0, 0, width, height);
+      if (!keep && opacity < 1) clipped.drawImage(source, 0, 0, width, height);
+      if (effect) {
+        clipped.globalAlpha = keep ? 1 : opacity;
+        clipped.drawImage(effect, 0, 0, width, height);
+        clipped.globalAlpha = 1;
+      }
+      clipped.globalCompositeOperation = 'destination-in';
+      clipped.drawImage(matte.canvas, 0, 0, width, height);
+      clipped.globalCompositeOperation = 'source-over';
+      ctx.save();
+      ctx.globalAlpha = keep ? opacity : 1;
+      ctx.drawImage(clipped.canvas, 0, 0);
+      ctx.restore();
+    }
+    return {maskSource, draw};
+  }
+  const api={createRenderer,createModel,createSampler,createSubjectCompositor};
   if (typeof module==='object' && module.exports) module.exports=api;
   else root.BoxFilters=api;
 })(typeof globalThis==='object'?globalThis:this);

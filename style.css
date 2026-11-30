@@ -532,6 +532,57 @@ button:disabled {
   height: 100%;
 }
 
+#subjectOverlay {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+#subjectOverlay:focus-visible {
+  outline: 2px solid #8fb6ff;
+  outline-offset: -2px;
+}
+
+#subjectBox {
+  position: absolute;
+  border: 2px solid #ffd27a;
+  outline: 1px solid #15121c;
+  box-shadow: 0 0 0 200vmax #100d18a3;
+  pointer-events: none;
+}
+
+.subject-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 9px 13px;
+  border-top: 1px solid var(--hair);
+  background: var(--recess);
+  font-size: 13px;
+}
+
+.subject-selection-actions > div:first-child,
+.subject-tracking-progress {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+#subjectKeys { display: block; color: var(--muted); font-size: 11px; }
+.subject-action-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
+.subject-tracking-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 5px;
+  align-items: center;
+}
+#subjectTrackingLabel { grid-column: 1 / -1; }
+#subjectProgress { width: 100%; height: 8px; accent-color: var(--accent); }
+#subjectPercent { color: var(--muted); font-size: 11px; }
+
 .stage-note,#dragHint {
   display: grid;
   place-items: center;
@@ -1185,6 +1236,35 @@ aside {
 .cleanup-setting summary:focus-visible { outline: 2px solid var(--focus); }
 .cleanup-setting .setting { margin-top: 0; }
 .cleanup-setting small { font: 12px/1.45 var(--sans); }
+
+.subject-field:disabled .segments { opacity: .58; }
+.subject-field:disabled label { cursor: default; }
+.subject-start { margin-top: 8px; }
+.subject-start,
+.subject-action-buttons button {
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#subjectConfirm { border-color: var(--accent); background: var(--choice); }
+.subject-status { margin-top: 5px; color: var(--muted); font-size: 11px; }
+
+@media (hover: hover) {
+  .subject-start:enabled:hover,
+  .subject-action-buttons button:enabled:hover { border-color: var(--accent); }
+}
+
+@media (pointer: coarse) {
+  .subject-field .segments label,
+  .subject-start,
+  .subject-action-buttons button { min-height: 44px; }
+  #subjectKeys { display: none; }
+}
 
 input[type="range"] {
   align-self: center;

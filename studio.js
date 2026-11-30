@@ -5,6 +5,25 @@
   const preview = byId("preview");
   const out = preview.getContext("2d");
   const sampleSource = BoxFilters.createSampler();
+  const subjectCompositor = BoxFilters.createSubjectCompositor();
+  const subject = {scope:"frame", background:"keep", selecting:false, timeline:null,
+    task:null, status:"idle", progress:0, visible:false, rect:null};
+  const subjectControls = SubjectControls.create({
+    onScopeChange(scope) {
+      clearSubjectSelection();
+      subject.scope = scope;
+      resetLayers();
+      timeline();
+      syncUI();
+    },
+    onBackgroundChange(background) {
+      subject.background = background;
+      syncUI();
+    },
+    onStartSelection: startSubjectSelection,
+    onSelect: analyzeSubject,
+    onCancelSelection: cancelSubjectSelection
+  });
   let sampledFrame = null;
   let pairGeometry = null;
   const layers = Array.from({length:2}, () => {
@@ -27,6 +46,7 @@
   let localGrade = false;
   let localNumberMode = false;
   let localShadowCleanup = false;
+  let localSubject = false;
   const browserFormats = window.BrowserVideoExport?.formats() || [];
   const videoFormats = ["mp4", "webm", "mov"];
   const videoSizes = ["source", "1280", "854", "half"];
@@ -41,6 +61,7 @@
   let sourceNumber = 0;
   let entryPitch = initialShark;
   let frameVersion = 0;
+  let presentedTime = null;
   let paintRequest = 0;
   let playingCallback = null;
   let dragDepth = 0;
@@ -292,6 +313,72 @@
       layer.key = null;
     }
   }
+  function subjectTime() {
+    return active?.video ? presentedTime ?? active.element.currentTime : 0;
+  }
+  function syncSubjectControls() {
+    let status = subject.status;
+    if (subject.timeline && status === "ready" && !subject.visible) status = "lost";
+    subjectControls.update({scope:subject.scope, background:subject.background,
+      available:!!active && !pendingImport && !exportJob, selecting:subject.selecting,
+      progress:subject.progress, rect:subject.rect, status});
+  }
+  function clearSubjectSelection() {
+    subject.task?.abort();
+    subject.task = null;
+    subject.selecting = false;
+    subject.status = subject.timeline ? "ready" : "idle";
+  }
+  function cancelSubjectSelection() {
+    clearSubjectSelection();
+    timeline();
+    syncUI();
+  }
+  function startSubjectSelection() {
+    if (!active || active.element.seeking || pendingImport || exportJob || subject.task) return;
+    if (active.video) active.element.pause();
+    subject.selecting = true;
+    subject.status = "select";
+    timeline();
+    syncUI();
+  }
+  async function analyzeSubject(rect) {
+    if (!active || !subject.selecting || active.element.seeking) return;
+    const item = active;
+    const task = new AbortController();
+    subject.selecting = false;
+    subject.task = task;
+    subject.status = "tracking";
+    subject.progress = 0;
+    const time = subjectTime();
+    timeline();
+    syncUI();
+    try {
+      const tracked = await SubjectTimeline.analyze({source:item.element, time, rect,
+        sourceUrl:item.element.currentSrc || item.element.src, signal:task.signal,
+        onProgress(fraction) {
+          if (subject.task !== task) return;
+          const progress = Math.floor(fraction * 100) / 100;
+          if (progress === subject.progress) return;
+          subject.progress = progress;
+          syncSubjectControls();
+        }});
+      if (subject.task !== task) return;
+      subject.timeline = tracked;
+      subject.rect = rect;
+      subject.visible = Boolean(tracked.maskAt(subjectTime()));
+      subject.status = "ready";
+      resetLayers();
+    } catch (error) {
+      if (subject.task !== task) return;
+      subject.status = error.code === "noSubject" ? "noSubject" : "failed";
+    } finally {
+      if (subject.task === task) {
+        subject.task = null;
+        syncUI();
+      }
+    }
+  }
   function fitPicture() {
     if (!active) return;
     const stage = byId("stage");
@@ -303,16 +390,17 @@
   const sizeObserver = new ResizeObserver(fitPicture);
   sizeObserver.observe(byId("stage"));
 
-  function frameForFilter() {
+  function frameForFilter(mask) {
     const pitch = Math.max(4, byId("pitch").valueAsNumber * Math.max(preview.width, preview.height) / 1920);
     if (sampledFrame?.version !== frameVersion || sampledFrame.pitch !== pitch) {
       sampledFrame = {version:frameVersion, pitch, time:active.video ? active.element.currentTime : 0,
-        samples:sampleSource(active.element, preview.width, preview.height, pitch)};
+        samples:sampleSource(mask ? subjectCompositor.maskSource(active.element, mask) : active.element,
+          preview.width, preview.height, pitch)};
     }
     return sampledFrame;
   }
-  function renderLayer(variant, color, layer = layers[variant === "classic" ? 0 : 1]) {
-    const frame = frameForFilter();
+  function renderLayer(variant, color, layer = layers[variant === "classic" ? 0 : 1], mask) {
+    const frame = frameForFilter(mask);
     const lumaKey = byId("lumaKey").checked ? 0.08 : null;
     const gradeKey = color.grade ? Object.values(color.grade).join(",") : "";
     const key = [variant, sourceNumber, frame.version, frame.pitch, lumaKey, prefs.shape, prefs.numberMode,
@@ -325,14 +413,13 @@
     }
     return layer.canvas;
   }
-  function drawPart(canvas, from, to) {
-    if (from === to) return;
+  function drawPart(paintPart, from, to) {
     out.save();
     try {
       out.beginPath();
       out.rect(from, 0, to - from, preview.height);
       out.clip();
-      out.drawImage(canvas, 0, 0);
+      paintPart();
     } finally { out.restore(); }
   }
   function draw() {
@@ -344,9 +431,21 @@
     out.clearRect(0, 0, w, h);
     out.drawImage(active.element, 0, 0, w, h);
     const opacity = byId("opacity").valueAsNumber / 100;
-    if (view === "source" || !opacity) return;
+    const subjectOnly = subject.scope === "subject";
+    if (view === "source" || subject.selecting || (subjectOnly && !subject.timeline)) return;
+    const mask = subjectOnly ? subject.timeline.maskAt(subjectTime()) : null;
+    if (subjectOnly && subject.visible !== Boolean(mask)) {
+      subject.visible = Boolean(mask);
+      syncSubjectControls();
+    }
+    if (!opacity && (!subjectOnly || subject.background === "keep")) return;
+    function filtered(variant, color, layer) {
+      const effect = !subjectOnly || (mask && opacity) ? renderLayer(variant, color, layer, mask) : null;
+      if (subjectOnly) subjectCompositor.draw(out, active.element, effect, mask, opacity, subject.background);
+      else out.drawImage(effect, 0, 0);
+    }
     out.save();
-    out.globalAlpha = opacity;
+    if (!subjectOnly) out.globalAlpha = opacity;
     try {
       const pos = Math.round(w * byId("split").valueAsNumber / 100);
       if (view === "split" && pair === "tapes") {
@@ -357,15 +456,15 @@
         const geometry = [variant, left.palette === "source", right.palette === "source"].join("/");
         if (geometry !== pairGeometry) resetLayers();
         pairGeometry = geometry;
-        drawPart(renderLayer(variant, left, layers[0]), 0, pos);
-        drawPart(renderLayer(variant, right, layers[1]), pos, w);
+        drawPart(() => filtered(variant, left, layers[0]), 0, pos);
+        drawPart(() => filtered(variant, right, layers[1]), pos, w);
       } else {
         if (pairGeometry !== null) { resetLayers(); pairGeometry = null; }
-        if (view !== "split") out.drawImage(renderLayer(variant, paletteFor(variant)), 0, 0);
+        if (view !== "split") filtered(variant, paletteFor(variant));
         else {
-          if (pos > 0 && pair === "variants") drawPart(renderLayer("classic", paletteFor("classic")), 0, pos);
+          if (pos > 0 && pair === "variants") drawPart(() => filtered("classic", paletteFor("classic")), 0, pos);
           const right = pair === "variants" ? "merged" : variant;
-          if (pos < w) drawPart(renderLayer(right, paletteFor(right)), pos, w);
+          if (pos < w) drawPart(() => filtered(right, paletteFor(right)), pos, w);
         }
       }
     } finally { out.restore(); }
@@ -414,21 +513,23 @@
     byId("shadowCleanupValue").value = prefs.shadowCleanup + "%";
     byId("shadowCleanup").setAttribute("aria-valuetext", prefs.shadowCleanup + "%");
     byId("comparison").hidden = !compare;
-    byId("splitLine").hidden = !compare || !active;
-    byId("splitTags").hidden = !compare || !active;
-    byId("previewSplit").hidden = !compare || !active;
+    byId("splitLine").hidden = !compare || !active || subject.selecting;
+    byId("splitTags").hidden = !compare || !active || subject.selecting;
+    byId("previewSplit").hidden = !compare || !active || subject.selecting;
     byId("leftName").textContent = tapePair ? tapeName(comparisonTapes.leftTape) : t(pair === "variants" ? "fixedCells" : "rawSource");
     byId("rightName").textContent = tapePair ? tapeName(comparisonTapes.rightTape) : t(pair === "variants" || variant === "merged" ? "mergedCells" : "fixedCells");
     byId("pitchValue").value = byId("pitch").value + " px";
     byId("opacityValue").value = byId("opacity").value + "%";
     syncDivider();
-    byId("saveFrame").disabled = !active || savingFrame || !!exportJob;
-    byId("saveFilm").disabled = !active?.video || savingFrame || !!exportJob || !!pendingImport;
+    const subjectPending = subject.scope === "subject" && (!subject.timeline || !!subject.task);
+    byId("saveFrame").disabled = !active || savingFrame || !!exportJob || subject.selecting || (view !== "source" && subjectPending);
+    byId("saveFilm").disabled = !active?.video || savingFrame || !!exportJob || !!pendingImport || subject.selecting || subjectPending;
     byId("saveFilm").title = t(active?.video ? "exportTip" : "export.sourceNeeded");
     const formats = availableFormats();
     byId("availableFormats").textContent = formats.length
       ? t("formats.outputList", {formats: formats.join(", ").toUpperCase()}) : t("formats.stillsOnly");
     for (const id of ["pitch", "opacity", "shadowCleanup", "seek"]) setTrack(byId(id));
+    syncSubjectControls();
     invalidate();
   }
   function timeline() {
@@ -436,12 +537,12 @@
     const valid = Boolean(v && Number.isFinite(v.duration) && v.duration > 0);
     const playing = Boolean(v && !v.paused && !v.ended);
     tapeEditor.setPlaying(playing && !document.hidden);
-    byId("play").disabled = !valid;
+    byId("play").disabled = !valid || subject.selecting;
     byId("play").classList.toggle("playing", playing);
     byId("play").setAttribute("aria-label", t(playing ? "pauseVideo" : "playVideo"));
     byId("play").title = t(playing ? "pauseVideo" : "playVideo");
     const seek = byId("seek");
-    seek.disabled = !valid;
+    seek.disabled = !valid || subject.selecting;
     seek.max = valid ? String(v.duration) : "1";
     seek.value = valid ? String(v.currentTime) : "0";
     const position = clipRange.timecode(valid ? v.currentTime : 0);
@@ -465,6 +566,7 @@
       playingCallback = null;
       if (active?.element !== video || video.paused || document.hidden) return;
       if (!clipRange.wrapAtEnd(frame?.mediaTime)) {
+        presentedTime = frame?.mediaTime ?? null;
         frameVersion++;
         invalidate();
       }
@@ -493,6 +595,12 @@
   }
   function adopt(item) {
     cancelPlaybackFrames();
+    subject.timeline = null;
+    subject.rect = null;
+    subject.visible = false;
+    presentedTime = null;
+    clearSubjectSelection();
+    subject.scope = "frame";
     release(active);
     active = item;
     clipRange.setVideo(item.video ? item.element : null);
@@ -520,7 +628,10 @@
       v.addEventListener("pause", () => { cancelPlaybackFrames(); timeline(); frameVersion++; invalidate(); }, opts);
       v.addEventListener("ended", () => { clipRange.onEnded(); timeline(); }, opts);
       v.addEventListener("timeupdate", () => clipRange.wrapAtEnd(), opts);
-      v.addEventListener("seeked", () => { resetLayers(); frameVersion++; invalidate(); timeline(); schedulePlaybackFrames(v); }, opts);
+      v.addEventListener("seeked", () => {
+        presentedTime = null;
+        resetLayers(); frameVersion++; invalidate(); timeline(); schedulePlaybackFrames(v);
+      }, opts);
       v.addEventListener("durationchange", () => { clipRange.refreshDuration(); timeline(); }, opts);
       v.addEventListener("error", () => setStatus("interrupted",true), opts);
     }
@@ -610,6 +721,7 @@
         localGrade = info.videoGrade === true;
         localNumberMode = info.videoNumberMode === true;
         localShadowCleanup = info.videoShadowCleanup === true;
+        localSubject = info.videoSubject === true;
         if (dialog.open && !exportJob) configureExport();
       }
     } catch { /* Native imports work without a local server. */ }
@@ -729,7 +841,7 @@
     exportOrb?.stop();
   }
   byId("saveFrame").addEventListener("click", async () => {
-    if (!active || active.element.seeking || savingFrame || exportJob) return;
+    if (!active || active.element.seeking || byId("saveFrame").disabled) return;
     savingFrame = true;
     const activity = byId("frameActivity");
     try {
@@ -752,7 +864,8 @@
   }
   function nativeSupportsSettings() {
     return (localTrim || !clipRange.selection()) && (localGrade || !gradePanel.current)
-      && (localNumberMode || prefs.numberMode === "hybrid") && nativeSupportsCleanup();
+      && (localNumberMode || prefs.numberMode === "hybrid") && nativeSupportsCleanup()
+      && (subject.scope === "frame" || localSubject);
   }
   function availableFormats() {
     const native = nativeSupportsSettings() ? localFormats : [];
@@ -810,7 +923,8 @@
       shape: t("shape." + prefs.shape), opacity: byId("opacity").value
     }) + " · " + t("numbers.label") + " (" + t("numbers." + prefs.numberMode) + ")"
       + (gradePanel.current ? " · " + t("grade.summary") : "")
-      + (prefs.shadowCleanup !== 50 ? " · " + t("controls.shadowCleanup") + " " + prefs.shadowCleanup + "%" : "");
+      + (prefs.shadowCleanup !== 50 ? " · " + t("controls.shadowCleanup") + " " + prefs.shadowCleanup + "%" : "")
+      + (subject.scope === "subject" ? " · " + t("subject.only") : "");
     const range = clipRange.selection();
     let method = local ? "export.local" : "export.browser";
     if (!fmt) {
@@ -819,12 +933,13 @@
       if (localFormats.length && gradePanel.current && !localGrade) method = "export.updateForGrade";
       if (localFormats.length && prefs.numberMode !== "hybrid" && !localNumberMode) method = "numbers.updateHelper";
       if (localFormats.length && !nativeSupportsCleanup()) method = "controls.updateForCleanup";
+      if (localFormats.length && subject.scope === "subject" && !localSubject) method = "export.updateForSubject";
     } else if (!knownDuration && !local) method = "export.unknownDuration";
     else if (!canExport) method = "export.tooSmall";
     else if (!local && range && Math.round((range.endTime - range.startTime) * 1000) < 100) method = "export.browserShort";
     byId("exportMethod").textContent = t(method, {codecs: fmt === "webm" ? "VP9 / Opus" : "H.264 / AAC"});
     byId("exportSetup").hidden = !["export.unavailable", "export.updateForTrim", "export.updateForGrade", "numbers.updateHelper",
-      "controls.updateForCleanup", "export.unknownDuration", "export.browserShort"].includes(method);
+      "controls.updateForCleanup", "export.updateForSubject", "export.unknownDuration", "export.browserShort"].includes(method);
   }
 
   function showExportError(message) {
@@ -832,7 +947,7 @@
     byId("exportError").hidden = !message;
   }
   byId("saveFilm").addEventListener("click", () => {
-    if (!active?.video || exportJob || savingFrame) return;
+    if (!active?.video || byId("saveFilm").disabled) return;
     configureExport();
     showExportError("");
     byId("exportActivity").hidden = true;
@@ -856,6 +971,21 @@
   byId("cancelExport").addEventListener("click", cancelExport);
   dialog.addEventListener("cancel", event => { event.preventDefault(); cancelExport(); });
 
+  function subjectTrackBlob(track) {
+    const header = new DataView(new ArrayBuffer(12));
+    [track.width, track.height, track.count].forEach((value, i) => header.setUint32(i * 4, value, true));
+    const stride = 8 + Math.ceil(track.width * track.height / 2);
+    const parts = [header];
+    for (const {time, mask} of track.samples()) {
+      const bytes = new Uint8Array(stride);
+      new DataView(bytes.buffer).setFloat64(0, time, true);
+      if (mask) for (let i = 0; i < mask.alpha.length; i++) {
+        bytes[8 + (i >> 1)] |= Math.round(mask.alpha[i] / 17) << (i % 2 * 4);
+      }
+      parts.push(bytes);
+    }
+    return new Blob(parts);
+  }
   async function renderLocally(item, settings, signal) {
     const {variant, shape, palette, pitch, opacity, format, size, colors, lumaKey} = settings;
     const params = new URLSearchParams({
@@ -873,9 +1003,16 @@
     }
     if (item.demo) params.set("demo",item.demo === "shark" ? "shark" : "1");
     if (lumaKey !== null) params.set("lumaKey", String(lumaKey));
+    const headers = {"X-Studio-Token": token, "Accept-Language": StudioI18n.language};
+    let body = item.file || null;
+    if (settings.subjectTrack) {
+      const track = subjectTrackBlob(settings.subjectTrack);
+      params.set("subjectBackground", settings.subjectBackground);
+      headers["X-Studio-Subject-Length"] = String(track.size);
+      body = item.file ? new Blob([track, item.file]) : track;
+    }
     const r = await fetch("render?" + params, {
-      method:"POST", headers:{"X-Studio-Token": token, "Accept-Language": StudioI18n.language},
-      body: item.file || null, signal, redirect:"error"
+      method:"POST", headers, body, signal, redirect:"error"
     });
     if (!r.ok) throw studioError(await errorMessage(r,"export.failed"));
     const blob = await r.blob();
@@ -895,6 +1032,7 @@
     const settings = {variant, shape: prefs.shape, numberMode: prefs.numberMode, ...paletteFor(variant), pitch: byId("pitch").valueAsNumber,
       shadowCleanup: prefs.shadowCleanup,
       opacity: byId("opacity").valueAsNumber / 100, lumaKey: byId("lumaKey").checked ? .08 : null,
+      subjectTrack: subject.scope === "subject" ? subject.timeline : null, subjectBackground: subject.background,
       format, size, width, height, ...range};
     const task = new AbortController();
     exportJob = task;

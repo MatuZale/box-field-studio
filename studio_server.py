@@ -32,6 +32,7 @@ DEMOS = {'1': ASSET_DIR / 'Clifford-source-15s.mp4', 'shark': ASSET_DIR / 'Rekin
 PUBLIC_FILES = (
     'index.html', 'style.css', 'studio.js', 'i18n.js', 'labels.js', 'filters.js', 'tape-editor.js', 'browser-export.js',
     'clip-range.js', 'grading.js', 'grade-panel.js', 'export-orb.js',
+    'subject-controls.js', 'subject-timeline.js', 'subject-tracker.js',
     'assets/Clifford-source-15s.mp4', 'assets/Rekin-ASCII.mp4', 'assets/matuzale-rekin.svg',
     'assets/fonts/space-grotesk.woff2', 'assets/fonts/ibm-plex-mono-600.woff2',
     'assets/fonts/ibm-plex-mono-600-ext.woff2', 'assets/fonts/font-licenses.txt',
@@ -40,6 +41,7 @@ ASSETS = {'/' + name: STATIC / name for name in PUBLIC_FILES}
 ASSETS['/'] = STATIC / 'index.html'
 
 MAX_INPUT = 512 * 1024**2
+MAX_SUBJECT_TRACK = 128 * 1024**2
 MAX_OUTPUT = 1024**3
 MAX_SECONDS = 15 * 60
 MAX_PIXELS = 64_000_000
@@ -479,7 +481,7 @@ def measure_duration(path, folder, m, connected):
     return duration
 
 
-def process(path, folder, params, render, connected, media=None):
+def process(path, folder, params, render, connected, media=None, subject_track=None):
     variant = params.get('variant', 'merged')
     shape = params.get('shape', 'square')
     number_mode = params.get('numberMode', 'hybrid')
@@ -504,6 +506,9 @@ def process(path, folder, params, render, connected, media=None):
             raise StudioError('parameter', 400, name='shadowCleanup')
         if (palette == 'custom' or colors is not None) and not re.fullmatch(r'[0-9A-Fa-f]{6}(?:,[0-9A-Fa-f]{6}){0,11}', colors or ''):
             raise StudioError('colors', 400)
+    background = params.get('subjectBackground')
+    if (subject_track and background not in ('keep', 'hide')) or (background is not None and not subject_track):
+        raise StudioError('parameter', 400, name='subjectBackground')
     m = media or probe(path, size)
     clip = None
     if render and ('start' in params or 'end' in params):
@@ -544,7 +549,7 @@ def process(path, folder, params, render, connected, media=None):
             return p
         source_args, fds = source()
         in_pipe = None
-        if not render or opacity == 0:
+        if not render or (opacity == 0 and not subject_track):
             cmd = [*ff, *source_args]
             cmd += ['-vf', source_filter]
             video, audio_input = f'0:{m.video_index}', 0
@@ -558,16 +563,23 @@ def process(path, folder, params, render, connected, media=None):
                 threshold = 'off'
             cols, rows = math.ceil(m.width/pitch), math.ceil(m.height/pitch)
             grid = source_filter + f',scale={cols}:{rows}:flags=area,format=rgba'
-            dec = start([*ff, *source_args, '-map', f'0:{m.video_index}', '-vf', grid, '-an',
+            decoder_filter = source_filter + ',format=rgba' if subject_track else grid
+            dec = start([*ff, *source_args, '-map', f'0:{m.video_index}', '-vf', decoder_filter, '-an',
                          '-frames:v', '1' if m.still else str(math.ceil(MAX_SECONDS*float(m.rate))+1),
                          '-f','rawvideo','-pix_fmt','rgba','-threads','1','pipe:1'],
                         pass_fds=fds, stdout=subprocess.PIPE)
+            subject_args = []
+            if subject_track:
+                start_us = clip.start_us if clip else 0
+                first_frame = math.floor(Fraction(start_us, 1_000_000) * m.rate)
+                subject_args = ['--subjectTrack', str(subject_track), '--subjectBackground', background,
+                                '--opacity', str(opacity), '--start', str(start_us / 1_000_000), '--firstFrame', str(first_frame)]
             renderer = start([executable('node'), str(STATIC/'render.cjs'), '--width',str(m.width),
                               '--height',str(m.height), '--fps',str(float(m.rate)), '--pitch',str(pitch),
                               '--variant',variant, '--shape',shape, '--lumaKey',threshold, '--palette',palette,
                               '--numberMode', number_mode, '--shadowCleanup', shadow_cleanup,
                               *(['--grade', json.dumps(grade)] if grade else []),
-                              *(['--colors', colors] if palette == 'custom' else [])],
+                              *(['--colors', colors] if palette == 'custom' else []), *subject_args],
                               stdin=dec.stdout, stdout=subprocess.PIPE)
             dec.stdout.close()
             cmd = [*ff, '-f','rawvideo','-pixel_format','rgba','-video_size',f'{m.width}x{m.height}',
@@ -578,7 +590,7 @@ def process(path, folder, params, render, connected, media=None):
             if opacity < 1 or not m.still:
                 second_args, fds = source()
                 cmd += second_args
-            if opacity < 1:
+            if opacity < 1 and not subject_track:
                 blend = (f'[1:{m.video_index}]{source_filter},format=gbrap[original];'
                          f'[0:v]format=gbrap[effect];[effect][original]blend=all_mode=normal:'
                          f'all_opacity={opacity}:shortest=1[base]')
@@ -612,7 +624,7 @@ class LocalServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     # The launcher uses this revision to recognize the running helper's capabilities.
-    server_version = 'BoxFieldStudio/4'
+    server_version = 'BoxFieldStudio/5'
 
     def log_message(self, *_):
         pass
@@ -704,7 +716,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.message(200, {'token': self.server.token, 'apiVersion': 2,
                                       'videoFormats': api_video_formats(), 'videoSizes': VIDEO_SIZES,
                                       'videoTrim': True, 'videoGrade': True, 'videoNumberMode': True,
-                                      'videoShadowCleanup': True})
+                                      'videoShadowCleanup': True, 'videoSubject': True})
         if path in ASSETS and ASSETS[path].is_file():
             try:
                 return self.deliver(ASSETS[path])
@@ -720,6 +732,26 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return False
 
+    def receive(self, path, length, prefix=b''):
+        with path.open('xb') as f:
+            f.write(prefix)
+            while length:
+                if STOPPING.is_set():
+                    raise ConnectionAbortedError
+                chunk = self.rfile.read(min(length, 1024**2))
+                if not chunk:
+                    raise ConnectionAbortedError
+                f.write(chunk)
+                length -= len(chunk)
+
+    def receive_subject_track(self, path, length):
+        header = self.rfile.read(12)
+        width, height, count = [int.from_bytes(header[i:i+4], 'little') for i in (0, 4, 8)]
+        if (len(header) != 12 or not 1 <= width <= 320 or not 1 <= height <= 320 or not 1 <= count <= 6000
+                or length != 12 + count * (8 + (width * height + 1) // 2)):
+            raise StudioError('parameter', 400, name='subject track')
+        self.receive(path, length - 12, header)
+
     def do_POST(self):
         uri = urlsplit(self.path)
         if (not self.host_allowed() or self.headers.get_all('Origin') != [self.server.origin]
@@ -731,9 +763,9 @@ class Handler(BaseHTTPRequestHandler):
         if not BUSY.acquire(timeout=.4):
             return self.error(429, 'busy')
         try:
-            fields = parse_qs(uri.query, keep_blank_values=True, max_num_fields=16)
+            fields = parse_qs(uri.query, keep_blank_values=True, max_num_fields=17)
             if uri.path == '/render':
-                for option in ('grade', 'numberMode', 'shadowCleanup'):
+                for option in ('grade', 'numberMode', 'shadowCleanup', 'subjectBackground'):
                     if len(fields.get(option, [])) > 1:
                         raise StudioError('parameter', 400, name=option)
             params = {k:v[0] for k,v in fields.items()}
@@ -741,10 +773,26 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,14}',lengths[0]) or self.headers.get('Transfer-Encoding'):
                 raise StudioError('content_length',411)
             length = int(lengths[0])
+            subject_headers = self.headers.get_all('X-Studio-Subject-Length', [])
+            subject_length = 0
+            if subject_headers:
+                if (uri.path != '/render' or len(subject_headers) != 1 or not re.fullmatch(r'[0-9]{1,9}', subject_headers[0])):
+                    raise StudioError('parameter', 400, name='subject track')
+                subject_length = int(subject_headers[0])
+                if not 12 <= subject_length <= min(length, MAX_SUBJECT_TRACK):
+                    raise StudioError('parameter', 400, name='subject track')
+                length -= subject_length
+            background = params.get('subjectBackground')
+            if (subject_length and background not in ('keep', 'hide')) or (background is not None and not subject_length):
+                raise StudioError('parameter', 400, name='subjectBackground')
             if length > MAX_INPUT:
                 raise StudioError('input_size',413)
             with tempfile.TemporaryDirectory(prefix='box-field-') as temp:
                 folder=Path(temp)
+                subject_track = None
+                if subject_length:
+                    subject_track = folder / 'subject-mask'
+                    self.receive_subject_track(subject_track, subject_length)
                 if 'demo' in params and uri.path == '/render':
                     source = DEMOS.get(params['demo'])
                     if source is None or length or not source.is_file():
@@ -753,18 +801,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not length:
                         raise StudioError('empty')
                     source=folder/'input'
-                    with source.open('xb') as f:
-                        while length:
-                            if STOPPING.is_set():
-                                raise ConnectionAbortedError
-                            chunk=self.rfile.read(min(length,1024**2))
-                            if not chunk:
-                                raise ConnectionAbortedError
-                            f.write(chunk)
-                            length-=len(chunk)
+                    self.receive(source, length)
                 rendering = uri.path == '/render'
                 media = None if rendering else probe(source)
-                output = process(source, folder, params, rendering, self.connected, media)
+                output = process(source, folder, params, rendering, self.connected, media, subject_track)
                 headers = {}
                 if media and not media.still:
                     headers = {'X-Studio-Source-Width': str(media.source_width),
