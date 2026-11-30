@@ -25,6 +25,15 @@
     };
   }
 
+  function extendSearch(search, region, marginX, marginY, width, height) {
+    return {
+      x0: region.x0 === search.x0 ? Math.max(0, search.x0 - marginX) : search.x0,
+      y0: region.y0 === search.y0 ? Math.max(0, search.y0 - marginY) : search.y0,
+      x1: region.x1 === search.x1 ? Math.min(width, search.x1 + marginX) : search.x1,
+      y1: region.y1 === search.y1 ? Math.min(height, search.y1 + marginY) : search.y1
+    };
+  }
+
   function colorsOf(rgba, colors, chromas) {
     if (!rgba || rgba.length !== colors.length * 4) throw new RangeError('Invalid RGBA subject frame.');
     for (let i = 0, j = 0; i < colors.length; i++, j += 4) {
@@ -151,7 +160,7 @@
           }
         }
       }
-      if (end >= 3) regions.push({id, area: end, x: totalX / end, y: totalY / end, strength: strength / end,
+      if (end >= 3) regions.push({id, start, area: end, x: totalX / end, y: totalY / end, strength: strength / end,
         x0: left, y0: top, x1: right + 1, y1: bottom + 1});
     }
     return regions;
@@ -252,25 +261,28 @@
       const rx = Math.max(8, widthBefore * .9, boxWidth * .4) + Math.abs(vx) + drift;
       const ry = Math.max(8, heightBefore * .9, boxHeight * .4) + Math.abs(vy) + drift;
       const expectedX = clamp(x + vx, 0, width - 1), expectedY = clamp(y + vy, 0, height - 1);
-      const search = around(expectedX, expectedY, rx, ry, width, height);
+      let search = around(expectedX, expectedY, rx, ry, width, height);
       const currentBackground = colorDistances(neighborhoodHistogram(colors, chromas, search, width, height).rgb, 1);
-      for (let py = search.y0; py < search.y1; py++) for (let px = search.x0; px < search.x1; px++) {
-        const i = py * width + px, color = colors[i];
-        evidence[i] = 0;
-        if (color === transparent) continue;
-        const index = chromas[i];
-        const rgb = Math.min(original.rgb[color], recent.rgb[color] + (lost ? 1 : 0));
-        const chroma = Math.min(original.chroma[index], recent.chroma[index] + (lost ? 1 : 0));
-        const fg = useChroma ? Math.min(rgb, chroma + 1) : rgb;
-        // A second object elsewhere in the frame may share the same color.
-        // New surroundings can veto unconfirmed colors, not the seed palette.
-        const bg = original.rgb[color] <= 1 ? background.rgb[color] :
-          Math.min(background.rgb[color], currentBackground[color] + 1);
-        const chromaBg = useChroma ? Math.max(1, background.chroma[index]) : 8;
-        if (fg <= 3) evidence[i] = Math.min(chromaBg, clamp(bg - fg, 0, 8));
+      function classify(bounds) {
+        for (let py = bounds.y0; py < bounds.y1; py++) for (let px = bounds.x0; px < bounds.x1; px++) {
+          const i = py * width + px, color = colors[i];
+          evidence[i] = 0;
+          if (color === transparent) continue;
+          const index = chromas[i];
+          const rgb = Math.min(original.rgb[color], recent.rgb[color] + (lost ? 1 : 0));
+          const chroma = Math.min(original.chroma[index], recent.chroma[index] + (lost ? 1 : 0));
+          const fg = useChroma ? Math.min(rgb, chroma + 1) : rgb;
+          // A second object elsewhere in the frame may share the same color.
+          // New surroundings can veto unconfirmed colors, not the seed palette.
+          const bg = original.rgb[color] <= 1 ? background.rgb[color] :
+            Math.min(background.rgb[color], currentBackground[color] + 1);
+          const chromaBg = useChroma ? Math.max(1, background.chroma[index]) : 8;
+          if (fg <= 3) evidence[i] = Math.min(chromaBg, clamp(bg - fg, 0, 8));
+        }
+        return components(evidence, labels, queue, bounds, width, 2);
       }
 
-      const found = strongest(components(evidence, labels, queue, search, width, 2), region => {
+      let found = strongest(classify(search), region => {
         const ratio = region.area / area;
         const crossesEdge = (region.x0 === 0 && previous.x0 < widthBefore * .5) ||
           (region.x1 === width && width - previous.x1 < widthBefore * .5) ||
@@ -292,6 +304,20 @@
         vy *= .75;
         lost++;
         return new Uint8ClampedArray(size);
+      }
+      // The motion window finds the object. If its silhouette touches an inner
+      // edge of that window, continue the same connected region past the edge.
+      const extended = extendSearch(search, found, Math.max(12, Math.ceil(boxWidth * .55)),
+        Math.max(12, Math.ceil(boxHeight * .55)), width, height);
+      if (extended.x0 !== search.x0 || extended.y0 !== search.y0 || extended.x1 !== search.x1 || extended.y1 !== search.y1) {
+        const regions = classify(extended);
+        const continued = regions.find(region => region.id === labels[found.start]);
+        if (continued && continued.area <= Math.max(found.area * 2.5, area * 4.5)) {
+          found = continued;
+          search = extended;
+        } else {
+          classify(search);
+        }
       }
       const mask = matte(found, rgba, labels, evidence, search, width, height, size);
       // An edge fragment cannot tell us the size or center of the whole subject.

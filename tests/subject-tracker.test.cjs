@@ -71,6 +71,17 @@ test('tracks a translating and deforming object over a similarly bright textured
   }
 });
 
+test('recovers the connected tip beyond the motion window after a fast turn', () => {
+  const upright = oval(67, 36, 7, 10);
+  const tracker = createTracker(width, height, render(upright), box(58, 25, 18, 22));
+  const turned = (x, y) => x >= 42 && x <= 71 && Math.abs(y - 36) <= 2 + Math.floor((x - 42) / 6);
+  const distractor = oval(44, 44, 3, 2);
+  const mask = tracker.track(render(turned, {other: distractor}));
+  assert.ok(measure(mask, turned).iou > .95);
+  assert.equal(mask[36 * width + 42], 255);
+  assert.equal(mask[44 * width + 44], 0);
+});
+
 test('ignores a brighter patch on the backdrop even when it touches the selected object', () => {
   function frame(subject, lightX) {
     return render(subject, {background:(x, y) => {

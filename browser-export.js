@@ -128,6 +128,7 @@ window.BrowserVideoExport = (() => {
     video.playsInline=true;
     video.preload='auto';
     let audio, audioSource, audioOutput, audioGate, sliceSource, boundary, stream, recorder, raf, flushTimer;
+    let videoFrame;
     let lastActivity=performance.now(), lastMediaTime=-1, limit=30000;
     const guard=setInterval(()=>{
       if (performance.now()-lastActivity>limit) cancel(problem('stalled'));
@@ -141,6 +142,60 @@ window.BrowserVideoExport = (() => {
       await ready;
       job.signal.throwIfAborted();
     }
+    function stopVideoFrames() {
+      if (videoFrame == null) return;
+      video.cancelVideoFrameCallback(videoFrame);
+      videoFrame=undefined;
+    }
+    async function snapshot(element,time,patience) {
+      function capture(mediaTime,confirmed=false) {
+        const image=document.createElement('canvas');
+        image.width=width; image.height=height;
+        image.getContext('2d').drawImage(element,0,0,width,height);
+        return {image,mediaTime,confirmed};
+      }
+      const sought=seek(element,time);
+      if (typeof element.requestVideoFrameCallback!=='function') {
+        await sought;
+        return capture(time);
+      }
+      let callback, timer, candidate;
+      function stop() {
+        clearTimeout(timer);
+        if (callback != null) element.cancelVideoFrameCallback(callback);
+        events.signal.removeEventListener('abort',stop);
+      }
+      events.signal.addEventListener('abort',stop,{once:true});
+      try {
+        const presented=new Promise(resolve=>{
+          function observe(_now,{mediaTime}) {
+            if (events.signal.aborted) return;
+            if (Number.isFinite(mediaTime) && mediaTime<=time+.000001 && mediaTime>=time-.15) {
+              try {
+                const frame=capture(mediaTime,true);
+                if (!element.seeking) { resolve(frame); return; }
+                candidate=frame;
+              } catch { resolve(null); return; }
+            }
+            callback=element.requestVideoFrameCallback(observe);
+          }
+          callback=element.requestVideoFrameCallback(observe);
+        });
+        await sought;
+        if (candidate) {
+          // Chromium can notify before seeked. Verify its early timestamp
+          // belongs to the settled picture before using it for the mask.
+          const settled=capture(time);
+          const pixels=frame=>new Uint32Array(frame.image.getContext('2d').getImageData(0,0,width,height).data.buffer);
+          const old=pixels(candidate), current=pixels(settled);
+          if (old.every((value,index)=>value===current[index])) return candidate;
+        }
+        // Some decoders never notify while the private element is paused.
+        const frame=await Promise.race([presented,new Promise(resolve=>{timer=setTimeout(resolve,patience);})]);
+        job.signal.throwIfAborted();
+        return frame || capture(time);
+      } finally { stop(); }
+    }
     // Native recording follows a real-time clock. Snapshot both boundary
     // pictures independently so a late animation callback cannot cross OUT.
     async function boundaryFrames(start,end) {
@@ -151,9 +206,15 @@ window.BrowserVideoExport = (() => {
       boundary.src=sourceUrl;
       await ready;
       job.signal.throwIfAborted();
+      const inside=Math.min(.001,(end-start)/4);
+      if (subjectTrack) {
+        const patience=end-start<.1 ? 24 : 70;
+        const last=await snapshot(boundary,end-inside,patience);
+        const first=await snapshot(boundary,start+inside,patience);
+        return {first:first.image,last:last.image,firstTime:first.mediaTime,lastTime:last.mediaTime,lastConfirmed:last.confirmed};
+      }
       const last=document.createElement('canvas');
       last.width=width; last.height=height;
-      const inside=Math.min(.001,(end-start)/4);
       await seek(boundary,end-inside);
       last.getContext('2d').drawImage(boundary,0,0,width,height);
       await seek(boundary,start+inside);
@@ -185,7 +246,7 @@ window.BrowserVideoExport = (() => {
       const trimmed=start>0 || end<video.duration;
       const length=end-start;
       const [stills,buffer]=await Promise.all([
-        trimmed ? boundaryFrames(start,end) : null,
+        trimmed || subjectTrack ? boundaryFrames(start,end) : null,
         trimmed && withAudio ? decodedRangeAudio(audio,sourceUrl,video.duration,job.signal) : null
       ]);
       job.signal.throwIfAborted();
@@ -236,7 +297,8 @@ window.BrowserVideoExport = (() => {
           ctx.globalAlpha=1;
         }
       }
-      paint(stills?.first || video,start);
+      function paintFirst() { paint(stills?.first || video,stills?.firstTime ?? start); }
+      paintFirst();
       stream=canvas.captureStream(30);
       const track=stream.getVideoTracks()[0];
       if (!track) throw problem('unsupported');
@@ -244,6 +306,9 @@ window.BrowserVideoExport = (() => {
       recorder=recorderFor(stream,format,width,height);
       const chunks=[];
       let finishedPlayback=false, lastDraw=-Infinity, lastReport=-Infinity;
+      let lastFrameNotice=-Infinity, lastSubjectTime=-Infinity;
+      let drawnFromPresentedFrame=false;
+      const useVideoFrames=subject && typeof video.requestVideoFrameCallback==='function';
       let startedAt, heldAt=0, heldMs=0;
       listen(recorder,'dataavailable',event=>{if(event.data.size) chunks.push(event.data);});
       listen(recorder,'error',()=>cancel(problem('recording')));
@@ -280,6 +345,7 @@ window.BrowserVideoExport = (() => {
       function finishPlayback() {
         if (finishedPlayback) return;
         finishedPlayback=true;
+        stopVideoFrames();
         audioGate.gain.cancelScheduledValues(audio.currentTime);
         audioGate.gain.setValueAtTime(0,audio.currentTime);
         if (trimmed) video.pause();
@@ -291,6 +357,26 @@ window.BrowserVideoExport = (() => {
         // of a frame before OUT, without dispatching the normal ended event.
         if (trimmed && video.paused && video.currentTime>=end-Math.min(.05,length/2)) finishPlayback();
       });
+      function paintPlayback(now,time,presented=false) {
+        paint(video,time);
+        lastDraw=now;
+        lastActivity=now;
+        lastMediaTime=video.currentTime;
+        lastSubjectTime=time;
+        drawnFromPresentedFrame=presented;
+      }
+      function presentedFrame(now,{mediaTime}) {
+        videoFrame=undefined;
+        if (finishedPlayback || job.signal.aborted) return;
+        videoFrame=video.requestVideoFrameCallback(presentedFrame);
+        if (video.seeking || video.readyState<2 || !Number.isFinite(mediaTime) || mediaTime<start || mediaTime>=end) return;
+        lastFrameNotice=now;
+        // Draw while the callback's picture is current. The playback clock can
+        // already be between frames, or lead them during decoder catch-up.
+        if (mediaTime-lastSubjectTime<1/30-.001) return;
+        try { paintPlayback(now,mediaTime,true); }
+        catch { cancel(problem('recording')); }
+      }
       function pump(now) {
         if (finishedPlayback || job.signal.aborted) return;
         try {
@@ -311,11 +397,9 @@ window.BrowserVideoExport = (() => {
             if (buffer) playSlice();
             else openAudioUntilOut();
           }
-          if (video.currentTime!==lastMediaTime && video.readyState>=2) {
-            if (now-lastDraw>=1000/30-1) {
-              paint(); lastDraw=now;
-              lastActivity=now; lastMediaTime=video.currentTime;
-            }
+          if (video.readyState>=2) {
+            if ((!useVideoFrames || now-lastFrameNotice>150) && video.currentTime!==lastMediaTime && now-lastDraw>=1000/30-1)
+              paintPlayback(now,video.currentTime);
             if (now-lastReport>=200) {
               onProgress?.(Math.max(0,Math.min(.999,(video.currentTime-start)/length)));
               lastReport=now;
@@ -324,15 +408,19 @@ window.BrowserVideoExport = (() => {
           raf=requestAnimationFrame(pump);
         } catch { cancel(problem('recording')); }
       }
-      paint(stills?.first || video,start);
+      paintFirst();
       startedAt=performance.now();
       recorder.start();
       // A very short tone can finish before the native MP4 recorder accepts
       // its first audio packet. Give it a brief silent lead on these cuts.
       if (buffer) playSlice(format==='mp4' && Math.round(length*1000)<100 ? .12 : .045);
       else openAudioUntilOut();
-      paint(stills?.first || video,start);
+      paintFirst();
       track.requestFrame?.();
+      if (useVideoFrames) {
+        lastFrameNotice=performance.now();
+        videoFrame=video.requestVideoFrameCallback(presentedFrame);
+      }
       raf=requestAnimationFrame(pump);
       lastActivity=performance.now();
       limit=15000;
@@ -346,7 +434,10 @@ window.BrowserVideoExport = (() => {
         heldMs+=performance.now()-heldAt;
         if (buffer) playSlice();
       }
-      paint(stills?.last || video,end);
+      // If the paused decoder could not confirm the final timestamp, keep
+      // the last verified live picture and its mask on the capture canvas.
+      if (!subject || stills?.lastConfirmed || !drawnFromPresentedFrame)
+        paint(stills?.last || video,stills?.lastTime ?? end);
       track.requestFrame?.();
       if (audioDone) await audioDone;
       job.signal.throwIfAborted();
@@ -383,6 +474,7 @@ window.BrowserVideoExport = (() => {
       clearInterval(guard);
       clearTimeout(flushTimer);
       cancelAnimationFrame(raf);
+      stopVideoFrames();
       if (recorder && recorder.state!=='inactive') recorder.stop();
       video.pause();
       for (const track of stream?.getTracks() || []) track.stop();
